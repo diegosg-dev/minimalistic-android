@@ -124,7 +124,7 @@ fun HomePane(
         modifier
             .fillMaxSize()
             .pointerInput(panes) {
-                homeSwipes(panes, { now.action(it).act }) {
+                homeSwipes(panes, { now.action(it).act }, { now.listKeyboard }) {
                     haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                     act.trigger(it)
                 }
@@ -357,6 +357,7 @@ private const val FLICK_MS = 250L
 private suspend fun PointerInputScope.homeSwipes(
     panes: PaneState,
     actFor: (Trigger) -> Act,
+    listKeyboard: () -> Boolean,
     fire: (Trigger) -> Unit,
 ) {
     val threshold = 44.dp.toPx()
@@ -385,7 +386,7 @@ private suspend fun PointerInputScope.homeSwipes(
         val travel = (if (trigger == Trigger.SwipeUp || trigger == Trigger.SwipeDown) size.height else size.width).toFloat()
         if (opens) {
             panes.prepare(
-                keyboard = act == Act.Search,
+                keyboard = act == Act.Search || listKeyboard(),
                 from = when (trigger) {
                     Trigger.SwipeUp -> Side.Bottom
                     Trigger.SwipeDown -> Side.Top

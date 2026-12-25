@@ -52,6 +52,13 @@ class Catalog(
     /** One row per package, for settings that apply to a whole app. */
     val packages: List<AppItem> by lazy { all.filter { it.entry.shortcut == null }.distinctBy { it.entry.pkg } }
 
+    /** The short videos in installed apps, as rows of their own. */
+    val feeds: List<AppItem> by lazy {
+        Feed.entries.filter { forPackage(it.pkg) != null }.map { AppItem(AppEntry(it.key, "", 0, it.title), it.title) }
+    }
+
+    /** The name for anything time can be spent in: an app or a [Feed]. */
+    fun nameFor(key: String): String = forPackage(key)?.name ?: Feed.of(key)?.title ?: key
 }
 
 fun buildCatalog(

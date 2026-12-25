@@ -80,8 +80,8 @@ private val extensions = listOf(1, 5, 15)
 /** Counts down in whole seconds. Not an animation, so turning animations off cannot skip the wait. */
 @Composable
 private fun secondsLeft(seconds: Int): Int {
-    var left by remember { mutableIntStateOf(seconds) }
-    LaunchedEffect(Unit) {
+    var left by remember(seconds) { mutableIntStateOf(seconds) }
+    LaunchedEffect(seconds) {
         while (left > 0) {
             delay(1000)
             left--
@@ -128,9 +128,18 @@ private fun AskCard(
                 Dial(minutes, 208.dp, most) { minutes = it }
                 OutlineButton(
                     pluralStringResource(R.plurals.open_for, minutes, minutes), Modifier.fillMaxWidth().padding(top = 18.dp),
-                ) { onPick(minutes) }
+                ) { onPick(minutes * 60) }
             }
-            else -> Times(presets.filter { it < most }.ifEmpty { listOf(most) }, lastMinutes, onPick) { dial = true }
+            else -> Column {
+                if (waitSeconds > 0) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (seconds in listOf(15, 30, 45)) {
+                            OutlineButton(stringResource(R.string.seconds_short, seconds), Modifier.weight(1f)) { onPick(seconds) }
+                        }
+                    }
+                }
+                Times(presets.filter { it <= most }, lastMinutes, onPick) { dial = true }
+            }
         }
         PillButton(stringResource(R.string.not_now), Modifier.fillMaxWidth().padding(top = if (dial) 10.dp else 18.dp), onClick = onClose)
     }
@@ -144,12 +153,16 @@ private fun StopCard(appName: String, prompt: Prompt, spent: Spent?, waitSeconds
     Column(Modifier.padding(horizontal = Grid.edge).padding(top = 22.dp, bottom = 10.dp)) {
         CardTitle(
             when (prompt) {
+                is Prompt.Blocked -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) }
+                    ?: stringResource(R.string.until_tomorrow)
                 is Prompt.LimitUp -> stringResource(R.string.limit_is_up)
+                is Prompt.Closed -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) } ?: stringResource(R.string.closed_always)
                 else -> stringResource(R.string.time_is_up)
             },
         )
         if (spent != null) SpentRow(spent, Modifier.padding(top = 14.dp))
         PillButton(stringResource(R.string.close_app, name), Modifier.fillMaxWidth().padding(top = 22.dp), onClick = onClose)
+        if (prompt is Prompt.Blocked) return@Column
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Label(
                 if (left > 0) stringResource(R.string.more_time_in, left) else stringResource(R.string.more_time),
@@ -158,7 +171,7 @@ private fun StopCard(appName: String, prompt: Prompt, spent: Spent?, waitSeconds
             extensions.forEach { m ->
                 val label = pluralStringResource(R.plurals.minutes, m, m)
                 Box(
-                    Modifier.size(52.dp, 48.dp).alpha(if (left > 0) 0.35f else 1f).quietClick(left == 0) { onPick(m) }
+                    Modifier.size(52.dp, 48.dp).alpha(if (left > 0) 0.35f else 1f).quietClick(left == 0) { onPick(m * 60) }
                         .semantics { contentDescription = label },
                     Alignment.Center,
                 ) { Label("+$m", size = Type.body, color = Ink.dim, tabular = true) }
@@ -235,7 +248,7 @@ private fun Times(options: List<Int>, last: Int?, onPick: (Int) -> Unit, onOther
             val label = pluralStringResource(R.plurals.minutes, m, m)
             Column(
                 Modifier.weight(1f).heightIn(min = 72.dp).fillMaxHeight().background(if (m == last) line else Ink.panel)
-                    .quietClick { onPick(m) }.semantics { contentDescription = label },
+                    .quietClick { onPick(m * 60) }.semantics { contentDescription = label },
                 Arrangement.Center, Alignment.CenterHorizontally,
             ) {
                 Label(m.toString(), size = 24.sp, weight = FontWeight.Light, tabular = true)

@@ -27,7 +27,7 @@ private val names = listOf(
 )
 
 class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
-    val entries = names.map { entry(it) }
+    var entries = names.map { entry(it) }
     override val prefs = MutableStateFlow(initial)
     override val catalog = MutableStateFlow<Catalog>(buildCatalog(entries, initial))
     override val usageDay = MutableStateFlow(Day())
@@ -44,9 +44,16 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     var time: Spent? = null
     var access = true
     var default = true
+    var shorts = true
 
     override fun update(transform: (Prefs) -> Prefs) {
         prefs.value = transform(prefs.value)
+        rebuild()
+    }
+
+    /** The real package, which is what short videos are recognised by. */
+    fun withYouTube() {
+        entries = entries.filter { it.label != "YouTube" } + AppEntry("com.google.android.youtube", "Main", 0, "YouTube")
         rebuild()
     }
 
@@ -69,6 +76,7 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun openSystem(page: SystemPage) { log += "system $page" }
     override fun openBatterySettings() { log += "battery" }
     override fun isQuietAllowed() = quiet
+    override fun openPip(pkg: String) { log += "pip $pkg" }
     override fun openQuietAccess() { log += "quiet access" }
     override fun held() = heldItems
     override fun openHeld(item: Held) { log += "held ${item.title}" }
@@ -80,7 +88,7 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun shareReport() { log += "share" }
 
     override fun launch(app: AppEntry) { log += "launch ${app.label}" }
-    override fun startSession(pkg: String, minutes: Int, extra: Boolean) { log += if (extra) "extra $pkg $minutes" else "session $pkg $minutes" }
+    override fun startSession(pkg: String, seconds: Int, extra: Boolean) { log += if (extra) "extra $pkg $seconds" else "session $pkg $seconds" }
     override fun showInfo(app: AppEntry) { log += "info ${app.label}" }
     override fun uninstall(app: AppEntry) { log += "uninstall ${app.label}" }
     override fun openClock() { log += "clock" }
@@ -96,6 +104,7 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun requestDefaultHome() { log += "role" }
     override fun openHomeSettings() { log += "home settings" }
     override fun isAccessEnabled() = access
+    override fun isShortsEnabled() = shorts
     override fun openAccessSettings() { log += "access settings" }
     override fun showOwnInfo() { log += "own info" }
 

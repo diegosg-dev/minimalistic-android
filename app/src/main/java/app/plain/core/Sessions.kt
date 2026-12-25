@@ -1,5 +1,6 @@
 package app.plain.core
 
+import java.time.LocalDateTime
 import kotlinx.serialization.Serializable
 
 /** What the user should be shown for the app in front of them. */
@@ -12,16 +13,39 @@ sealed interface Prompt {
     /** Today's minutes are used up. */
     data class LimitUp(override val pkg: String) : Prompt
 
+    /** A mandatory break, or the rest of the day when until is null. */
+    data class Blocked(override val pkg: String, val until: Int?) : Prompt
+
+    /** Closed [until] a minute of the day, or for good without one. */
+    data class Closed(override val pkg: String, val until: Int?) : Prompt
 }
+
+/** Whether going on means going past a limit, rather than just answering. */
+val Prompt.pastLimit: Boolean get() = this !is Prompt.Ask
 
 /** Everything a decision depends on, gathered by the caller. */
 class Limits(
     val rules: Rules,
     /** Packages that must always open: phone, settings, emergency, this app. */
     val exempt: Set<String> = emptySet(),
+    /** The local time, for closed hours. */
+    val at: LocalDateTime? = null,
     val usedMs: (String) -> Long = { 0 },
 ) {
-    fun timed(pkg: String) = pkg !in exempt && pkg in rules.timed
+    private fun hoursOf(pkg: String) = if (pkg in exempt) emptyList() else rules.hours.filter { pkg in it.apps }
+
+    fun closed(pkg: String): Prompt.Closed? {
+        if (pkg !in exempt && rules.budgets[pkg] == 0) return Prompt.Closed(pkg, null)
+        val end = at?.let { now -> hoursOf(pkg).mapNotNull { it.endFor(now) }.maxOrNull() } ?: return null
+        return Prompt.Closed(pkg, end.hour * 60 + end.minute)
+    }
+
+    /** Milliseconds until the next closed hours of [pkg]. */
+    fun closesIn(pkg: String): Long? = at?.let { now -> hoursOf(pkg).mapNotNull { it.msToStart(now) }.minOrNull() }
+
+    fun timed(pkg: String) = pkg !in exempt && (pkg in rules.timed || pkg in rules.waits)
+
+    fun breakMinutes(pkg: String) = if (pkg in exempt) 0 else rules.breaks[pkg] ?: 0
 
     /** Null without a daily limit; zero or less once it is used up. */
     fun left(pkg: String): Long? =
@@ -44,38 +68,54 @@ class SessionTracker(saved: Map<String, Long> = emptyMap()) {
 
     val snapshot: Map<String, Long> get() = endsAt.toMap()
 
-    fun start(pkg: String, now: Long, minutes: Int) {
-        endsAt.values.removeAll { it <= now }
-        endsAt[pkg] = now + minutes * 60_000L
+    fun start(pkg: String, now: Long, minutes: Int) = startMs(pkg, now, minutes * 60_000L)
+
+    fun startMs(pkg: String, now: Long, duration: Long) {
+        endsAt.values.removeAll { now - it >= MAX_BREAK_MS }
+        endsAt[pkg] = now + duration
     }
 
+    private var enteredAt = 0L
+
     fun onForeground(pkg: String, now: Long) {
-        if (pkg != foreground) {
-            // Coming back after time ran out elsewhere is a fresh start, not "Time's up".
-            endsAt[pkg]?.let { if (it <= now) endsAt.remove(pkg) }
-        }
+        if (pkg != foreground) enteredAt = now
         foreground = pkg
     }
 
-    fun prompt(now: Long, limits: Limits): Prompt? = foreground?.let { promptFor(it, now, limits) }
-
-    /** The answer for an app that is about to open. Time that ran out earlier does not count against it. */
-    fun opening(pkg: String, now: Long, limits: Limits): Prompt? {
-        if (!isRunning(pkg, now)) endsAt.remove(pkg)
-        return promptFor(pkg, now, limits)
+    fun prompt(now: Long, limits: Limits): Prompt? = foreground?.let { key ->
+        // Short videos answer to their own limits first, then to those of the app they are in.
+        promptFor(key, now, limits) ?: ownerOf(key).takeIf { it != key }?.let { promptFor(it, now, limits) }
     }
 
-    /** A running session always wins: it was asked for. */
-    private fun promptFor(pkg: String, now: Long, limits: Limits): Prompt? {
+    fun opening(pkg: String, now: Long, limits: Limits): Prompt? =
+        promptFor(pkg, now, limits, reopening = true)
+
+    private fun promptFor(pkg: String, now: Long, limits: Limits, reopening: Boolean = false): Prompt? {
         val end = endsAt[pkg]
-        if (end != null && end > now) return null
+        val pause = limits.breakMinutes(pkg)
         val left = limits.left(pkg)
+        if (pause > 0 && (limits.rules.budgets[pkg] ?: 0) > 0 && left != null && left <= 0) return Prompt.Blocked(pkg, null)
+        if (end != null && end > now) return null
+        if (pause > 0 && limits.timed(pkg) && end != null && end + pause * 60_000L > now) {
+            val until = limits.at?.plusNanos((end + pause * 60_000L - now) * 1_000_000)
+            return Prompt.Blocked(pkg, until?.let { it.hour * 60 + it.minute })
+        }
+        limits.closed(pkg)?.let { return it }
         return when {
             left != null && left <= 0 -> Prompt.LimitUp(pkg)
             !limits.timed(pkg) -> null
-            end == null -> Prompt.Ask(pkg)
+            end == null || pause > 0 -> Prompt.Ask(pkg)
+            // Closing and immediately reopening must not skip the extension delay.
+            (reopening || enteredAt >= end) && now - end >= 60_000 -> Prompt.Ask(pkg)
             else -> Prompt.TimeUp(pkg)
         }
+    }
+
+    /** Whether [pkg] is out of time, wherever it is: a small floating player is not in front. */
+    fun isOver(pkg: String, now: Long, limits: Limits): Boolean {
+        if (limits.timed(pkg) && endsAt[pkg].let { it != null && it <= now }) return true
+        // An app that would only ask has not used anything up.
+        return promptFor(pkg, now, limits).let { it != null && it !is Prompt.Ask }
     }
 
     fun isRunning(pkg: String, now: Long): Boolean = (endsAt[pkg] ?: 0) > now
@@ -85,15 +125,25 @@ class SessionTracker(saved: Map<String, Long> = emptyMap()) {
 
     /** How long until the answer of [prompt] can change on its own for the app in front. */
     fun nextCheck(now: Long, limits: Limits): Long? {
-        val pkg = foreground ?: return null
-        // A session runs to its end even past the daily limit; the limit is looked at again then.
-        return remaining(pkg, now) ?: limits.left(pkg)?.takeIf { it > 0 }
+        val key = foreground ?: return null
+        return setOf(key, ownerOf(key)).mapNotNull { pkg ->
+            // A mandatory daily stop can cut a running session short.
+            remaining(pkg, now)?.let { running ->
+                if (limits.breakMinutes(pkg) > 0) minOf(running, limits.left(pkg) ?: running) else running
+            } ?: listOfNotNull(limits.left(pkg)?.takeIf { it > 0 }, limits.closesIn(pkg)).minOrNull()
+        }.minOrNull()
+    }
+
+    private companion object {
+        const val MAX_BREAK_MS = 30 * 60_000L
     }
 }
 
 /** Extra time gets slower to get: ten seconds more for each time it was asked for today. */
 fun waitFor(prompt: Prompt, pauseSeconds: Int, extendedToday: Int): Int = when (prompt) {
     is Prompt.Ask -> pauseSeconds
-    is Prompt.TimeUp -> (pauseSeconds + 10 * extendedToday).coerceAtMost(60)
+    is Prompt.Blocked -> 0
+    is Prompt.Closed -> (maxOf(pauseSeconds, 30) + 10 * extendedToday).coerceAtMost(60)
+    is Prompt.TimeUp -> (maxOf(pauseSeconds, 10) + 10 * extendedToday).coerceAtMost(60)
     is Prompt.LimitUp -> (maxOf(pauseSeconds, 15) + 10 * extendedToday).coerceAtMost(60)
 }

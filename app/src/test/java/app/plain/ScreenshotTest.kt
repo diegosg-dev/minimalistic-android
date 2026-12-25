@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Density
 import app.plain.core.AppDay
 import app.plain.core.Day
 import app.plain.core.Folder
+import app.plain.core.Hours
 import app.plain.core.Prefs
 import app.plain.core.Prompt
 import app.plain.core.Quiet
@@ -147,11 +148,29 @@ class ScreenshotTest {
     @Test fun moreSettings() { start(); settings(); tap("More settings"); shot("more-settings") }
     private val minute = 60_000L
     private fun open(target: String, inside: String? = null) {
-        start(); settings(); tap("More settings")
+        start(); settings()
+        if (target !in listOf("Time limits", "Closed hours", "Today", "Strictness")) tap("More settings")
         compose.onNodeWithText(target).performScrollTo().performClick(); compose.waitForIdle()
         if (inside != null) tap(inside)
     }
 
+    private fun hours() = host.update { p ->
+        p.copy(hours = listOf(
+            Hours("a", apps = setOf(entry("Instagram").pkg, entry("Reddit").pkg)),
+            Hours("b", Hours.WEEKDAYS, 9 * 60, 17 * 60, setOf(entry("Reddit").pkg)),
+        ))
+    }
+    @Test fun closedHours() { hours(); open("Closed hours"); shot("closed-hours"); tap("9:00 AM – 5:00 PM"); shot("closed-hours-edit") }
+    @Test fun closed() { pause(Prompt.Closed("ig", 7 * 60)); shot("closed") }
+    @Test fun blocked() { pause(Prompt.Blocked("ig", 15 * 60)); shot("blocked") }
+    @Test fun waited() { pause(Prompt.Ask("ig"), wait = 1); compose.mainClock.advanceTimeBy(2000); shot("wait-over") }
+    @Test fun shortVideos() {
+        host.withYouTube()
+        host.update { it.copy(budgets = mapOf("com.google.android.youtube#short" to 10)) }
+        open("Time limits"); shot("limits-shorts")
+        tap("YouTube Shorts"); shot("limit-form-shorts")
+    }
+    @Test fun shortsAccess() { host.shorts = false; open("Permissions", "Short videos"); shot("shorts-access") }
     @Test fun limits() {
         host.update { it.copy(timed = setOf(entry("Instagram").pkg), budgets = mapOf(entry("Instagram").pkg to 30, entry("YouTube").pkg to 60)) }
         open("Time limits"); shot("limits")

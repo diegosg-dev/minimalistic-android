@@ -13,8 +13,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import app.plain.core.Feed
 import app.plain.core.Prompt
+import app.plain.core.pastLimit
 import app.plain.core.waitFor
+import app.plain.service.ShortsService
 import app.plain.ui.PauseScreen
 import app.plain.ui.PlainTheme
 import app.plain.ui.rememberHomeInfo
@@ -33,20 +36,20 @@ class PauseActivity : ComponentActivity() {
             val prefs by model.prefs.collectAsState()
             BackHandler { leave() }
             prompt?.let { p ->
-                val use = remember(p) { model.usage.of(p.pkg) }
+                val use = remember(p) { model.useToday(p.pkg) }
                 PlainTheme(prefs) {
                     PauseScreen(
                         info = rememberHomeInfo(),
-                        appName = model.catalog.collectAsState().value.forPackage(p.pkg)?.name ?: p.pkg,
+                        appName = model.catalog.collectAsState().value.nameFor(p.pkg),
                         prompt = p,
-                        waitSeconds = waitFor(p, prefs.pauseSeconds, use.extended),
+                        waitSeconds = waitFor(p, prefs.rules.waitOf(p.pkg), use.extended),
                         spent = remember(p) { model.spent(p.pkg) },
                         lastMinutes = prefs.lastMinutes[p.pkg],
-                        onPick = { minutes ->
-                            if (p is Prompt.Ask) model.update { it.copy(lastMinutes = it.lastMinutes + (p.pkg to minutes)) }
+                        onPick = { seconds ->
+                            if (p is Prompt.Ask && seconds >= 60) model.update { it.copy(lastMinutes = it.lastMinutes + (p.pkg to seconds / 60)) }
                             // Out of the way first, so that the service sees the app itself in front again.
                             visible = false
-                            model.startSession(p.pkg, minutes, extra = p !is Prompt.Ask)
+                            model.startSession(p.pkg, seconds, extra = p.pastLimit)
                             finish()
                         },
                         onClose = ::leave,
@@ -76,7 +79,14 @@ class PauseActivity : ComponentActivity() {
     }
 
     private fun leave() {
-        prompt?.let { if (it !is Prompt.TimeUp) model.declined(it.pkg) }
+        val left = prompt
+        if (isFinishing || left == null) return
+        if (left !is Prompt.TimeUp) model.declined(left.pkg)
+        // Leaving the short videos leads back to the app they are in.
+        if (Feed.of(left.pkg) != null && ShortsService.leave()) {
+            visible = false
+            return finish()
+        }
         startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         finish()
     }
@@ -84,6 +94,7 @@ class PauseActivity : ComponentActivity() {
     companion object {
         private const val PKG = "pkg"
         private const val KIND = "kind"
+        private const val UNTIL = "until"
 
         var visible = false
             private set
@@ -93,7 +104,8 @@ class PauseActivity : ComponentActivity() {
                 Intent(context, PauseActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                     .putExtra(PKG, prompt.pkg)
-                    .putExtra(KIND, prompt.kind),
+                    .putExtra(KIND, prompt.kind)
+                    .putExtra(UNTIL, (prompt as? Prompt.Closed)?.until ?: (prompt as? Prompt.Blocked)?.until ?: -1),
             )
         }
 
@@ -101,6 +113,8 @@ class PauseActivity : ComponentActivity() {
             is Prompt.Ask -> "ask"
             is Prompt.TimeUp -> "timeUp"
             is Prompt.LimitUp -> "limit"
+            is Prompt.Blocked -> "blocked"
+            is Prompt.Closed -> "closed"
         }
 
         private fun Intent.prompt(): Prompt? {
@@ -108,6 +122,8 @@ class PauseActivity : ComponentActivity() {
             return when (getStringExtra(KIND)) {
                 "timeUp" -> Prompt.TimeUp(pkg)
                 "limit" -> Prompt.LimitUp(pkg)
+                "blocked" -> Prompt.Blocked(pkg, getIntExtra(UNTIL, -1).takeIf { it >= 0 })
+                "closed" -> Prompt.Closed(pkg, getIntExtra(UNTIL, -1).takeIf { it >= 0 })
                 else -> Prompt.Ask(pkg)
             }
         }

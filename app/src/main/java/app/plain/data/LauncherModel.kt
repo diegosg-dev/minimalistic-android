@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
 import app.plain.core.AppEntry
+import app.plain.core.AppDay
 import app.plain.core.Catalog
 import app.plain.core.Day
 import app.plain.core.Limits
@@ -35,6 +36,7 @@ import app.plain.core.buildCatalog
 import app.plain.core.review
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -168,7 +170,10 @@ class LauncherModel(
 
     // ---- Limits ----
 
-    fun limits(): Limits = Limits(_prefs.value.rules, exempt) { usage.of(it).ms }
+    fun limits(): Limits = Limits(_prefs.value.rules, exempt, LocalDateTime.now()) { usage.today.msOf(it) }
+
+    /** Today's counts for [pkg], with the time in its short videos included. */
+    fun useToday(pkg: String): AppDay = usage.of(pkg).copy(ms = usage.today.msOf(pkg))
 
     /** What stands between the user and [pkg] when it is opened from the launcher. */
     fun promptBefore(pkg: String): Prompt? {
@@ -176,6 +181,9 @@ class LauncherModel(
         settleUsage()
         return sessions.opening(pkg, SystemClock.elapsedRealtime(), limits())
     }
+
+    /** Whether a player of [pkg] may no longer run, not even over other apps. */
+    fun isOver(pkg: String): Boolean = sessions.isOver(pkg, SystemClock.elapsedRealtime(), limits())
 
     fun onFront(pkg: String?, paused: Boolean = false) {
         val counted = pkg?.takeIf { it != context.packageName }
@@ -309,9 +317,10 @@ class LauncherModel(
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** [extra] marks time asked for after a limit, which makes the next wait longer. */
-    fun startSession(pkg: String, minutes: Int, extra: Boolean = false) {
-        sessions.start(pkg, SystemClock.elapsedRealtime(), minutes)
+    fun startSession(pkg: String, seconds: Int, extra: Boolean = false) {
+        val duration = seconds * 1_000L
+        val closes = if (extra) null else limits().closesIn(pkg)
+        sessions.startMs(pkg, SystemClock.elapsedRealtime(), minOf(duration, closes ?: duration))
         sessionsFile.save(SavedSessions(boot, sessions.snapshot))
         if (extra) {
             usage.extended(pkg)
@@ -332,11 +341,8 @@ class LauncherModel(
             return false
         }
         update { old ->
-            val rules = old.withRules(wallNow()) { read.chosen }
-            read.copy(
-                timed = rules.timed, budgets = rules.budgets, pauseSeconds = rules.pauseSeconds,
-                slowToLoosen = rules.slowToLoosen, wanted = rules.wanted, wantedAt = rules.wantedAt,
-            )
+            val next = old.withRules(wallNow()) { read.chosen }
+            read.with(next.rules).copy(wanted = next.wanted, wantedAt = next.wantedAt)
         }
         return true
     }

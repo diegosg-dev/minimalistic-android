@@ -322,7 +322,7 @@ class LauncherUiTest {
         compose.waitForIdle()
         assertTrue(host.log.isEmpty())
         minutes(10).performClick()
-        assertEquals(listOf("session p.spotify 10", "launch Spotify"), host.log)
+        assertEquals(listOf("session p.spotify 600", "launch Spotify"), host.log)
         assertEquals(10, host.prefs.value.lastMinutes[entry("Spotify").pkg])
     }
 
@@ -414,7 +414,7 @@ class LauncherUiTest {
         assertEquals(listOf("declined p.spotify"), host.log)
         minutes(10).performClick()
         compose.mainClock.advanceTimeBy(100)
-        assertEquals(listOf("session p.spotify 10", "launch Spotify"), host.log.drop(1))
+        assertEquals(listOf("session p.spotify 600", "launch Spotify"), host.log.drop(1))
     }
 
     @Test fun dialSetsTheTimeAndRemembersIt() {
@@ -429,7 +429,7 @@ class LauncherUiTest {
         dial.performTouchInput { click(Offset(width - 14.dp.toPx(), height / 2f)) }
         compose.waitForIdle()
         compose.onNodeWithText("Open for 15 minutes").performClick()
-        assertEquals("session p.spotify 15", host.log.first())
+        assertEquals("session p.spotify 900", host.log.first())
         assertEquals(15, host.prefs.value.lastMinutes[entry("Spotify").pkg])
         dial.performTouchInput {
             down(Offset(width - 14.dp.toPx(), height / 2f))
@@ -437,10 +437,18 @@ class LauncherUiTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText("Open for 1 minute").performClick()
-        assertEquals("session p.spotify 1", host.log[2])
+        assertEquals("session p.spotify 60", host.log[2])
+    }
+
+    @Test fun swipeRightBringsTheKeyboardToo() {
+        start()
+        swipe(Offset(.15f, .52f), Offset(.8f, .52f))
+        search.assertIsFocused()
+        assertTrue(keyboardUp)
     }
 
     @Test fun swipeRightShowsOneContinuousListWithoutKeyboard() {
+        host.update { it.copy(listKeyboard = false) }
         start()
         swipe(Offset(.15f, .52f), Offset(.8f, .52f))
         search.assertIsDisplayed().assertIsNotFocused()

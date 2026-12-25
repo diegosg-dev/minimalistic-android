@@ -17,6 +17,9 @@ data class AppDay(val opens: Int = 0, val ms: Long = 0, val declined: Int = 0, v
 @Serializable
 data class Day(val date: String = "", val apps: Map<String, AppDay> = emptyMap()) {
     val ms: Long get() = apps.values.sumOf { it.ms }
+
+    /** Time in [pkg], including the short videos in it. */
+    fun msOf(pkg: String): Long = apps.entries.sumOf { (key, use) -> if (key == pkg || ownerOf(key) == pkg) use.ms else 0 }
 }
 
 /**
@@ -39,7 +42,8 @@ class UsageLog(today: Day = Day(), past: List<Day> = emptyList()) {
      */
     fun onFront(pkg: String?, now: Long, date: String, paused: Boolean = false, sinceMidnight: Long = 0): Boolean {
         val rolled = settle(now, date, sinceMidnight)
-        if (pkg != null && pkg != last) edit(pkg) { it.copy(opens = it.opens + 1) }
+        // Back from the short videos in an app is not a new opening of that app.
+        if (pkg != null && pkg != last && pkg != last?.let(::ownerOf)) edit(pkg) { it.copy(opens = it.opens + 1) }
         if (!paused) last = pkg
         front = pkg
         return rolled
@@ -75,8 +79,8 @@ class UsageLog(today: Day = Day(), past: List<Day> = emptyList()) {
     fun spent(pkg: String): Spent? {
         val from = runCatching { LocalDate.parse(today.date).minusDays(6).toString() }.getOrDefault("")
         // ISO dates sort like dates.
-        val week = of(pkg).ms + past.filter { it.date >= from }.sumOf { it.apps[pkg]?.ms ?: 0 }
-        return if (week < 60_000) null else Spent(of(pkg).ms, week)
+        val week = today.msOf(pkg) + past.filter { it.date >= from }.sumOf { it.msOf(pkg) }
+        return if (week < 60_000) null else Spent(today.msOf(pkg), week)
     }
 
     fun clear(keepToday: Boolean = false) {

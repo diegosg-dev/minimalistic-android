@@ -38,6 +38,7 @@ typealias Update = ((Prefs) -> Prefs) -> Unit
 fun SettingsPage(
     prefs: Prefs,
     catalog: Catalog,
+    accessEnabled: Boolean,
     update: Update,
     open: (SettingsTarget) -> Unit,
     onBack: () -> Unit,
@@ -49,6 +50,17 @@ fun SettingsPage(
     SwitchRow(stringResource(R.string.status_bar), prefs.statusBar) { on -> update { it.copy(statusBar = on) } }
 
     SwitchRow(stringResource(R.string.vibration), prefs.haptics) { on -> update { it.copy(haptics = on) } }
+
+    Section(stringResource(R.string.section_time))
+    val limited = (prefs.chosen.timed + prefs.chosen.budgets.keys + prefs.chosen.waits.keys).size
+    if (prefs.chosen.limited.isNotEmpty() && !accessEnabled) NavRow(stringResource(R.string.limits_off), note = stringResource(R.string.limits_off_hint)) { open(SettingsTarget.Access) }
+    NavRow(stringResource(R.string.limits), countOrNone(limited)) { open(SettingsTarget.Limits) }
+    NavRow(stringResource(R.string.closed_hours), prefs.chosen.hours.size.let { if (it == 0) stringResource(R.string.off) else it.toString() }) { open(SettingsTarget.Hours) }
+    NavRow(stringResource(R.string.today)) { open(SettingsTarget.Today) }
+    val strict = prefs.chosen.slowToLoosen || prefs.chosen.pauseSeconds > 0
+    NavRow(stringResource(R.string.strictness), stringResource(if (strict) R.string.on else R.string.off)) { open(SettingsTarget.Strictness) }
+
+    Hairline(Modifier.padding(horizontal = Grid.edge, vertical = 10.dp))
     NavRow(stringResource(R.string.more_settings)) { open(SettingsTarget.More) }
 }
 
@@ -61,14 +73,6 @@ fun MoreSettingsPage(
     open: (SettingsTarget) -> Unit,
     onBack: () -> Unit,
 ) = ScrollPage(stringResource(R.string.more_settings), onBack) {
-    Section(stringResource(R.string.section_time))
-    val limited = (prefs.chosen.timed + prefs.chosen.budgets.keys).size
-    if (limited > 0 && !accessEnabled) NavRow(stringResource(R.string.limits_off), note = stringResource(R.string.limits_off_hint)) { open(SettingsTarget.Access) }
-    NavRow(stringResource(R.string.limits), countOrNone(limited)) { open(SettingsTarget.Limits) }
-    NavRow(stringResource(R.string.today)) { open(SettingsTarget.Today) }
-    val strict = prefs.chosen.slowToLoosen || prefs.chosen.pauseSeconds > 0
-    NavRow(stringResource(R.string.strictness), stringResource(if (strict) R.string.on else R.string.off)) { open(SettingsTarget.Strictness) }
-
     Section(stringResource(R.string.section_notifications))
     NavRow(
         stringResource(R.string.quiet),
@@ -87,7 +91,7 @@ fun MoreSettingsPage(
     NavRow(stringResource(R.string.about), BuildConfig.VERSION_NAME) { open(SettingsTarget.About) }
 }
 
-enum class SettingsTarget { Gestures, HomeApps, Limits, More, Today, Strictness, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
+enum class SettingsTarget { Gestures, HomeApps, Limits, Hours, More, Today, Strictness, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
 
 @Composable
 private fun countOrNone(n: Int) =
@@ -134,7 +138,7 @@ fun actionName(action: Action, appName: (String) -> String?): String = when (act
 }
 
 @Composable
-fun GesturesPage(prefs: Prefs, catalog: Catalog, onPick: (Trigger) -> Unit, onBack: () -> Unit) =
+fun GesturesPage(prefs: Prefs, catalog: Catalog, update: Update, onPick: (Trigger) -> Unit, onBack: () -> Unit) =
     ScrollPage(stringResource(R.string.gestures), onBack) {
         @Composable
         fun rows(vararg triggers: Trigger) = triggers.forEach { t ->
@@ -142,6 +146,7 @@ fun GesturesPage(prefs: Prefs, catalog: Catalog, onPick: (Trigger) -> Unit, onBa
         }
         Section(stringResource(R.string.section_swipes))
         rows(Trigger.SwipeUp, Trigger.SwipeDown, Trigger.SwipeLeft, Trigger.SwipeRight)
+        SwitchRow(stringResource(R.string.list_keyboard), prefs.listKeyboard) { on -> update { it.copy(listKeyboard = on) } }
         Section(stringResource(R.string.section_taps))
         rows(Trigger.DoubleTap, Trigger.TapClock, Trigger.TapDate, Trigger.TapBattery)
         Section(stringResource(R.string.section_corners))
@@ -247,6 +252,19 @@ fun AccessPage(protected: Boolean, onOpen: () -> Unit, onAppInfo: () -> Unit, on
             stringResource(R.string.access_restricted), Modifier.padding(horizontal = Grid.edge),
             size = 14.sp, color = Ink.dim, maxLines = 12, lineHeight = 21.sp,
         )
+        NavRow(stringResource(R.string.app_info), onClick = onAppInfo)
+    }
+
+/** For the one access that looks inside other apps, so it says exactly which and at what. */
+@Composable
+fun ShortsAccessPage(onOpen: () -> Unit, onAppInfo: () -> Unit, onBack: () -> Unit) =
+    ScrollPage(stringResource(R.string.shorts_title), onBack) {
+        Label(
+            stringResource(R.string.shorts_body), Modifier.padding(horizontal = Grid.edge, vertical = 8.dp), maxLines = 40, lineHeight = 26.sp,
+        )
+        PillButton(stringResource(R.string.access_open), Modifier.fillMaxWidth().padding(horizontal = Grid.edge).padding(top = 20.dp), onClick = onOpen)
+        OutlineButton(stringResource(R.string.not_now), Modifier.fillMaxWidth().padding(horizontal = Grid.edge, vertical = 10.dp), onClick = onBack)
+        Note(stringResource(R.string.access_restricted))
         NavRow(stringResource(R.string.app_info), onClick = onAppInfo)
     }
 

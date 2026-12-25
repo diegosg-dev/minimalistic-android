@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -176,16 +177,75 @@ class ConfigUiTest {
         settings()
         compose.onNodeWithText("Apps on home").assertIsDisplayed()
         compose.onNodeWithText("Gestures").assertIsDisplayed()
-        compose.onNodeWithText("Time limits").assertDoesNotExist()
+        compose.onNodeWithText("Time limits").assertExists()
         tap("More settings")
-        compose.onNodeWithText("Time limits").assertIsDisplayed()
+        compose.onNodeWithText("Permissions").assertIsDisplayed()
         compose.onNodeWithText("Modes").assertDoesNotExist()
+    }
+
+    private fun openSetting(name: String) {
+        start(); settings()
+        compose.onNodeWithText(name).performScrollTo(); tap(name)
+    }
+
+    @Test fun closedHoursAreAddedAndKeepAnAppShut() {
+        openSetting("Closed hours")
+        tap("Add closed hours"); tap("Closed apps"); tap("AliExpress")
+        compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle()
+        compose.onNodeWithContentDescription("Sunday").performClick(); compose.waitForIdle()
+        val hours = host.prefs.value.hours.single()
+        assertEquals(setOf(entry("AliExpress").pkg), hours.apps)
+        assertEquals((1..6).toSet(), hours.days)
+        tap("Closes at")
+        compose.onNodeWithContentDescription("Hour earlier").performClick(); compose.waitForIdle()
+        assertEquals(21 * 60, host.prefs.value.hours.single().start)
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        tap("Remove")
+        assertTrue(host.prefs.value.hours.isEmpty())
+    }
+
+    @Test fun delayedOpeningAndBlockingAreOptIn() {
+        host.withYouTube()
+        openSetting("Time limits")
+        tap("YouTube Shorts")
+        assertTrue(host.prefs.value.waits.isEmpty())
+        tap("Delayed opening")
+        tap("20 s")
+        tap("Block when time runs out")
+        assertEquals(20, host.prefs.value.waits["com.google.android.youtube#short"])
+        assertEquals(15, host.prefs.value.breaks["com.google.android.youtube#short"])
+        tap("Picture-in-picture")
+        assertEquals("pip com.google.android.youtube", host.log.last())
+    }
+
+    @Test fun delayedOpeningRequiresAnExplicitSession() {
+        host.update { p -> p.withRules(0) { it.withWait(entry("Spotify").pkg, 5) } }
+        start()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Spotify").performClick()
+        compose.mainClock.advanceTimeBy(3_000)
+        compose.onNodeWithText("30 s").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(4_000)
+        compose.onNodeWithText("30 s").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(listOf("session ${entry("Spotify").pkg} 30", "launch Spotify"), host.log)
+    }
+
+    @Test fun shortVideosAskForTheirOwnAccessOnlyWhenLimited() {
+        host.shorts = false
+        host.withYouTube()
+        openSetting("Time limits")
+        compose.onNodeWithText("Plain can treat", substring = true).assertDoesNotExist()
+        tap("YouTube Shorts"); tap("Never")
+        assertEquals(mapOf("com.google.android.youtube#short" to 0), host.prefs.value.budgets)
+        compose.onNodeWithText("Plain can treat", substring = true).assertIsDisplayed()
     }
 
     @Test fun waitingTimeIsChosenDirectly() {
         start()
         settings()
-        tap("More settings"); tap("Strictness"); tap("15 s")
+        compose.onNodeWithText("Strictness").performScrollTo(); tap("Strictness"); tap("15 s")
         assertEquals(15, host.prefs.value.pauseSeconds)
         assertTrue(host.log.isEmpty())
     }

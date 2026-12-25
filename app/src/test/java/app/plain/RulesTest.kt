@@ -1,5 +1,8 @@
 package app.plain
 
+import app.plain.core.Spent
+import app.plain.core.Hours
+import app.plain.core.Feed
 import app.plain.core.AppDay
 import app.plain.core.Arrival
 import app.plain.core.Day
@@ -17,6 +20,7 @@ import app.plain.core.looksLikeCode
 import app.plain.core.msToNext
 import app.plain.core.review
 import app.plain.core.waitFor
+import app.plain.core.strictestWith
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,7 +84,7 @@ class RulesTest {
         val rules = Rules(timed = setOf("ig"), budgets = mapOf("ig" to 10))
         assertEquals(Prompt.LimitUp("ig"), prompt(rules, used = 10 * minute))
         assertEquals(Prompt.Ask("ig"), prompt(rules, used = 9 * minute))
-        assertEquals("an old session is a fresh start", Prompt.Ask("ig"), prompt(rules, session = 500))
+        assertEquals("immediate reopening still requires an extension", Prompt.TimeUp("ig"), prompt(rules, session = 500))
         assertNull(prompt(rules, 10 * minute, session = 2_000))
         assertNull(prompt(rules, 10 * minute, exempt = setOf("ig")))
         assertNull(prompt(Rules()))
@@ -88,7 +92,7 @@ class RulesTest {
 
     @Test fun extraTimeGetsSlower() {
         assertEquals(5, waitFor(Prompt.Ask("x"), 5, 9))
-        assertEquals(listOf(0, 10, 20, 60, 60), listOf(0, 1, 2, 6, 40).map { waitFor(Prompt.TimeUp("x"), 0, it) })
+        assertEquals(listOf(10, 20, 30, 60, 60), listOf(0, 1, 2, 6, 40).map { waitFor(Prompt.TimeUp("x"), 0, it) })
         assertEquals(15, waitFor(Prompt.LimitUp("x"), 0, 0))
     }
 
@@ -158,5 +162,107 @@ class RulesTest {
         for (no in listOf(
             "Ana: see you at 1830", "50% off with code SUMMER", "You have 3 new followers", "Order 1234567890123 shipped", "Lunch at 14:30?",
         )) assertFalse(no, looksLikeCode(no))
+    }
+
+    // ---- Closed hours, waits and short videos ----
+
+    private val night = Hours("n", apps = setOf("ig"))
+    private val short = Feed.YouTube.key
+    private val tube = Feed.YouTube.pkg
+
+    @Test fun hoursPastMidnightBelongToTheDayTheyStarted() {
+        // 25 December 2026 is a Friday.
+        val friday = night.copy(days = setOf(5))
+        assertEquals(at("2026-12-26T07:00"), friday.endFor(at("2026-12-25T22:00")))
+        assertEquals(at("2026-12-26T07:00"), friday.endFor(at("2026-12-26T06:59")))
+        assertNull(friday.endFor(at("2026-12-26T07:00")))
+        assertNull(friday.endFor(at("2026-12-25T06:00")))
+        assertEquals(60 * minute, friday.msToStart(at("2026-12-25T21:00")))
+        assertEquals(7 * day, friday.msToStart(at("2026-12-25T22:00")))
+        assertEquals("the same time twice is a whole day", at("2026-12-26T09:00"), Hours("x", setOf(5), 540, 540).endFor(at("2026-12-25T20:00")))
+    }
+
+    @Test fun closedAppsStayClosedUntilTheEnd() {
+        val limits = Limits(Rules(timed = setOf("ig"), hours = listOf(night)), at = at("2026-12-25T23:00"))
+        assertEquals(Prompt.Closed("ig", 7 * 60), SessionTracker().opening("ig", 0, limits))
+        assertNull(SessionTracker().opening("other", 0, limits))
+        val exempt = Limits(limits.rules, setOf("ig"), limits.at)
+        assertNull(SessionTracker().opening("ig", 0, exempt))
+        val before = Limits(Rules(hours = listOf(night)), at = at("2026-12-25T21:50"))
+        val tracker = SessionTracker().apply { onForeground("ig", 0) }
+        assertNull(tracker.prompt(0, before))
+        assertEquals("looks again when they begin", 10 * minute, tracker.nextCheck(0, before))
+    }
+
+    @Test fun hoursAreSlowToLoosenAndQuickToTighten() {
+        val p = Prefs(hours = listOf(night), slowToLoosen = true)
+        fun Hours.now(p: Prefs) = p.withRules(0) { it.withHours(this) }
+        val longer = night.copy(start = 21 * 60).now(p)
+        assertNull(longer.wanted)
+        assertEquals(21 * 60, longer.hours.single().start)
+        for (looser in listOf(night.copy(start = 23 * 60), night.copy(days = setOf(1)), night.copy(apps = emptySet()))) {
+            val q = looser.now(p)
+            assertEquals(day, q.wantedAt)
+            assertTrue(night in q.hours)
+            assertEquals(listOf(looser), q.settled(day).hours)
+        }
+        assertTrue(night in p.withRules(0) { it.copy(hours = emptyList()) }.hours)
+    }
+
+    @Test fun delayedSessionsEndAndCannotBeResetByGoingHome() {
+        val rules = Rules().withWait("ig", 10).withBreak("ig", 5)
+        val limits = Limits(rules, at = LocalDateTime.parse("2026-12-25T10:00:00"))
+        val t = SessionTracker()
+        assertNull(t.opening("ig", 0, Limits(Rules())))
+        assertEquals(Prompt.Ask("ig"), t.opening("ig", 0, limits))
+        t.startMs("ig", 0, 30_000)
+        t.onForeground("ig", 0)
+        assertEquals(30_000L, t.nextCheck(0, limits))
+        assertEquals(Prompt.Blocked("ig", 605), t.prompt(30_000, limits))
+        t.onForeground("home", 31_000)
+        t.start("other", 32_000, 1)
+        val restored = SessionTracker(t.snapshot)
+        assertTrue(restored.opening("ig", 329_999, limits) is Prompt.Blocked)
+        assertEquals(Prompt.Ask("ig"), restored.opening("ig", 330_000, limits))
+        assertEquals(5, rules.strictestWith(Rules()).breaks["ig"])
+    }
+
+    @Test fun strictDailyLimitWinsEvenInsideASession() {
+        val rules = Rules().withBudget("x", 5).withBreak("x", 15)
+        val t = SessionTracker()
+        t.start("x", 0, 10)
+        t.onForeground("x", 0)
+        assertEquals(5 * minute, t.nextCheck(0, Limits(rules)))
+        assertEquals(Prompt.Blocked("x", null), t.prompt(5 * minute, Limits(rules) { 5 * minute }))
+    }
+
+    @Test fun shortVideosHaveTheirOwnLimitsAndShareTheAppsOwn() {
+        val t = SessionTracker()
+        val never = Limits(Rules().withBudget(short, 0))
+        t.onForeground(tube, 0)
+        assertNull(t.prompt(0, never))
+        t.onForeground(short, 0)
+        assertEquals(Prompt.Closed(short, null), t.prompt(0, never))
+        // No way around a limit on the whole app.
+        assertEquals(Prompt.LimitUp(tube), t.prompt(0, Limits(Rules().withBudget(tube, 5)) { 5 * minute }))
+        // Watching them for long does not make the app itself wait again.
+        val waits = Limits(Rules().withWait(tube, 10))
+        t.start(tube, 0, 45)
+        t.onForeground(short, 0)
+        t.onForeground(tube, 30 * minute)
+        assertNull(t.prompt(30 * minute, waits))
+    }
+
+    @Test fun timeInShortVideosIsApartButPartOfTheApp() {
+        val log = UsageLog()
+        log.onFront(tube, 0, "2026-12-25")
+        log.onFront(short, 2 * minute, "2026-12-25")
+        log.onFront(tube, 5 * minute, "2026-12-25")
+        log.settle(6 * minute, "2026-12-25")
+        assertEquals(AppDay(opens = 1, ms = 3 * minute), log.of(tube))
+        assertEquals(AppDay(opens = 1, ms = 3 * minute), log.of(short))
+        assertEquals(6 * minute, log.today.msOf(tube))
+        assertEquals(6 * minute, log.today.ms)
+        assertEquals(Spent(6 * minute, 6 * minute), log.spent(tube))
     }
 }

@@ -18,8 +18,8 @@ fun PhonePage(onOpen: (SystemPage) -> Unit, onBack: () -> Unit) = ScrollPage(str
 /** Every access in one place: what it is for, and whether it is on. */
 @Composable
 fun PermissionsPage(
-    isDefaultHome: Boolean, accessEnabled: Boolean, quietAllowed: Boolean, protected: Boolean,
-    onHome: () -> Unit, onAccess: () -> Unit, onQuiet: () -> Unit, onBattery: () -> Unit, onBack: () -> Unit,
+    isDefaultHome: Boolean, accessEnabled: Boolean, shortsEnabled: Boolean, quietAllowed: Boolean, protected: Boolean,
+    onHome: () -> Unit, onAccess: () -> Unit, onShorts: () -> Unit, onQuiet: () -> Unit, onBattery: () -> Unit, onBack: () -> Unit,
 ) = ScrollPage(stringResource(R.string.permissions), onBack) {
     @Composable
     fun row(title: Int, why: Int, on: Boolean, action: () -> Unit) =
@@ -28,6 +28,7 @@ fun PermissionsPage(
     if (protected) Note(stringResource(R.string.protected_note))
     row(R.string.default_home, R.string.why_home, isDefaultHome, onHome)
     row(R.string.accessibility, R.string.why_access, accessEnabled, onAccess)
+    row(R.string.shorts_title, R.string.why_shorts, shortsEnabled, onShorts)
     row(R.string.notification_access, R.string.why_quiet, quietAllowed, onQuiet)
     NavRow(stringResource(R.string.battery_use), note = stringResource(R.string.why_battery), onClick = onBattery)
 }

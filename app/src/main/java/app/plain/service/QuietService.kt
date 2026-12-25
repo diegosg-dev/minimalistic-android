@@ -7,7 +7,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.res.Resources
 import android.media.RingtoneManager
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.SystemClock
@@ -44,8 +49,43 @@ class QuietService : NotificationListenerService() {
     private var holding = false
     private var lastDeliverySound = -DELIVERY_SOUND_GAP_MS
 
+    private val players = mutableMapOf<MediaController, MediaController.Callback>()
+    private val playersChanged = MediaSessionManager.OnActiveSessionsChangedListener { watch(it.orEmpty()) }
+
+    /** An app that is out of time must not be started again from its floating player. */
+    private fun watch(now: List<MediaController>) {
+        unwatch()
+        for (player in now) {
+            val callback = object : MediaController.Callback() {
+                override fun onPlaybackStateChanged(state: PlaybackState?) = stopIfOver(player, state)
+            }
+            players[player] = callback
+            player.registerCallback(callback, Handler(Looper.getMainLooper()))
+            stopIfOver(player, player.playbackState)
+        }
+    }
+
+    private fun unwatch() {
+        players.forEach { (player, callback) -> player.unregisterCallback(callback) }
+        players.clear()
+    }
+
+    private fun stopIfOver(player: MediaController, state: PlaybackState?) {
+        // Without the other service nobody could be asked for more time.
+        if (state?.state == PlaybackState.STATE_PLAYING && PlainService.isRunning && model.isOver(player.packageName)) {
+            player.transportControls.pause()
+        }
+    }
+
     override fun onListenerConnected() {
         current = this
+        attempt {
+            val manager = getSystemService(MediaSessionManager::class.java)
+            val me = ComponentName(this, QuietService::class.java)
+            manager.removeOnActiveSessionsChangedListener(playersChanged)
+            manager.addOnActiveSessionsChangedListener(playersChanged, me, Handler(Looper.getMainLooper()))
+            watch(manager.getActiveSessions(me))
+        }
         scope?.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
             it.launch {
@@ -63,6 +103,8 @@ class QuietService : NotificationListenerService() {
         scope?.cancel()
         scope = null
         holding = false
+        attempt { getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(playersChanged) }
+        unwatch()
         if (current === this) current = null
         model.waiting.value = emptySet()
     }
@@ -186,6 +228,17 @@ class QuietService : NotificationListenerService() {
         private var current: QuietService? = null
 
         val isConnected: Boolean get() = current != null
+
+        /** Only address the expired app. A global media key could pause an unrelated player. */
+        fun pausePlayback(pkg: String) {
+            val service = current ?: return
+            service.attempt {
+                val listener = ComponentName(service, QuietService::class.java)
+                service.getSystemService(MediaSessionManager::class.java).getActiveSessions(listener)
+                    .filter { it.packageName == pkg }
+                    .forEach { it.transportControls.pause() }
+            }
+        }
 
         fun heldNow(): List<Held> = current?.held().orEmpty()
 

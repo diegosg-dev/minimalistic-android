@@ -90,6 +90,20 @@
                 android:resource="@xml/accessibility_service" />
         </service>
 
+        <!-- Separate and off until asked for: it has to look inside YouTube and Instagram, and the one above must not. -->
+        <service
+            android:name=".service.ShortsService"
+            android:exported="true"
+            android:label="@string/shorts_service"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/shorts_service" />
+        </service>
+
         <service
             android:name=".service.QuietService"
             android:exported="true"

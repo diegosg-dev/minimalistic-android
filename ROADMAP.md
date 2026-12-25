@@ -8,6 +8,11 @@ One promise: **you decide when your phone gets your attention.** Everything serv
 |---|---|
 | "How long?" with one tap, and an easy way out | built |
 | Minutes a day per app | built |
+| Optional delayed opening with short sessions and custom minutes | built |
+| Mandatory breaks or delayed extensions per app | built |
+| Picture-in-picture settings and playback pause requests | needs device testing |
+| Closed hours: weekly times when chosen apps stay shut | built |
+| Shorts and Reels with limits of their own, behind a separate optional access | built, untested on a real phone |
 | Quiet deliveries, with calls, alarms and sign-in codes always let through | built |
 | Looser limits can wait a day | built |
 | Today and the last seven days, counted on the phone | built |
@@ -24,10 +29,11 @@ One promise: **you decide when your phone gets your attention.** Everything serv
 ## Later, if people ask
 
 - A widget page
+- A delay that grows by itself when an app is opened often or screen time is high, drawn as a living circle
 
 ## Not planned
 
 - Anything that needs the internet permission: accounts, sync, analytics, ads
-- Reading screen content, for example to block parts of an app
+- Reading text on the screen. The short video switch only checks whether a player is open, in two named apps
 - Making Plain hard to uninstall. Limits are the user's own, and so is the way out
 - Streaks, scores and reminders to use Plain

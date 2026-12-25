@@ -13,11 +13,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import app.plain.PauseActivity
 import app.plain.R
+import app.plain.core.Prompt
+import app.plain.core.ownerOf
 import app.plain.model
 
 /**
@@ -31,10 +32,15 @@ class PlainService : AccessibilityService() {
         Toast.makeText(this, resources.getQuantityString(R.plurals.minutes_left, 1, 1), Toast.LENGTH_SHORT).show()
     }
     private var receiver: BroadcastReceiver? = null
+    private var front: String? = null
 
     override fun onServiceConnected() {
         current = this
-        model.onLimitsChanged = ::evaluate
+        model.onLimitsChanged = {
+            schedulePlaybackStops()
+            evaluate()
+        }
+        schedulePlaybackStops()
         if (receiver != null) return
         receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -56,7 +62,13 @@ class PlainService : AccessibilityService() {
         val cls = event.className?.toString() ?: return
         if (cls == PauseActivity::class.java.name) return
         if (!isActivity(pkg, cls)) return
-        model.sessions.onForeground(pkg, SystemClock.elapsedRealtime())
+        front = pkg
+        lookAgain()
+    }
+
+    private fun lookAgain() {
+        val pkg = front ?: return
+        model.sessions.onForeground(ShortsService.keyFor(pkg), SystemClock.elapsedRealtime())
         evaluate()
     }
 
@@ -79,6 +91,23 @@ class PlainService : AccessibilityService() {
         false
     }
 
+    // A picture-in-picture player can outlive the foreground activity. Keep its deadline
+    // separate from the foreground check, which is cancelled on every window change.
+    private val playback = Handler(Looper.getMainLooper())
+
+    private fun schedulePlaybackStops() {
+        playback.removeCallbacksAndMessages(null)
+        val now = SystemClock.elapsedRealtime()
+        for ((key, end) in model.sessions.snapshot) {
+            if (end <= now || key != ownerOf(key) || key !in model.prefs.value.rules.limited) continue
+            playback.postDelayed({
+                // A feed shares its player with ordinary videos. Never pause another video
+                // just because a previously visited feed ran out of time.
+                if (model.sessions.foreground != key) QuietService.pausePlayback(key)
+            }, end - now)
+        }
+    }
+
     private fun evaluate() {
         handler.removeCallbacks(check)
         handler.removeCallbacks(warn)
@@ -86,13 +115,16 @@ class PlainService : AccessibilityService() {
         if (!getSystemService(PowerManager::class.java).isInteractive ||
             getSystemService(KeyguardManager::class.java).isKeyguardLocked
         ) return model.onFront(null, paused = true)
-        if (PauseActivity.visible) return model.onFront(null, paused = true)
+        if (PauseActivity.visible || ShortsService.leaving) return model.onFront(null, paused = true)
 
         val now = SystemClock.elapsedRealtime()
         model.settleUsage()
         val prompt = model.sessions.prompt(now, model.limits())
         if (prompt != null) {
             model.onFront(null, paused = true)
+            if (prompt !is Prompt.Ask) {
+                QuietService.pausePlayback(ownerOf(prompt.pkg))
+            }
             PauseActivity.show(this, prompt)
             return
         }
@@ -123,12 +155,18 @@ class PlainService : AccessibilityService() {
         }
         handler.removeCallbacks(check)
         handler.removeCallbacks(warn)
+        playback.removeCallbacksAndMessages(null)
         receiver?.let(::unregisterReceiver)
         receiver = null
     }
 
     companion object {
         private var current: PlainService? = null
+
+        /** Short videos inside the app in front began or ended. */
+        fun feedChanged() {
+            current?.lookAgain()
+        }
 
         fun sessionChanged() {
             current?.evaluate()
@@ -152,11 +190,6 @@ class PlainService : AccessibilityService() {
         fun openNotifications(): Boolean = current?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) ?: false
 
         /** Read from system settings, because the service may be enabled but not yet connected. */
-        fun isEnabled(context: Context): Boolean {
-            if (current != null) return true
-            val me = ComponentName(context, PlainService::class.java)
-            return Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-                .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == me }
-        }
+        fun isEnabled(context: Context): Boolean = current != null || context.hasAccessibility(PlainService::class.java)
     }
 }

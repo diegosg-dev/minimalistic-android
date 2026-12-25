@@ -5,13 +5,17 @@
 A text-only Android home screen that helps you use your phone on purpose: a clock, a battery
 gauge, a vertical list of favourite apps, and a say in when apps and notifications may interrupt you.
 
-- **All apps.** Swipe right to browse a single alphabetical list. Swipe up to search. Change either gesture in Settings → Gestures.
+- **All apps.** Swipe right for a single alphabetical list. Swipe up to search. Both bring up the keyboard; the list can do without. Change either gesture in Settings → Gestures.
 - **Bottom bar.** Tap today’s screen time for the app breakdown. Hold any shortcut to change it, or use Settings → Gestures → Bottom bar.
-- **Time limits.** "How long?" before the apps that eat your time, and minutes a day for each of them.
+- **Time limits.** Set a daily budget or choose a session each time. Delayed opening is off by default. Turn it on for an app to wait 5, 10 or 20 seconds before choosing 15, 30 or 45 seconds, a minute preset, or a custom number of minutes.
+- **When time runs out.** Extra time takes at least 10 seconds to unlock. Turn on “Block when time runs out” to take a 5, 15 or 30 minute break instead. With blocking on, the daily limit holds until tomorrow.
+- **Floating video.** In Time limits, choose the app and open Picture-in-picture to turn it off in Android. With accessibility and notification access, Plain also pauses the expired app’s player, and pauses it again if it is resumed. A player that ignores pause requests keeps going.
+- **Closed hours.** Apps can keep hours, like a shop: closed at night, or while you work.
+- **Short videos.** YouTube Shorts and Instagram Reels count as apps of their own, with their own limits, while the rest of YouTube and Instagram stays open.
 - **Quiet deliveries.** Notifications can wait and arrive together. Calls, alarms, navigation and sign-in codes always get through.
 - **Folders.** A few apps behind one word on home. They open as a small card.
 - **Leaving is the easy part.** The bright button always closes; more time is small and dim.
-- **Private by construction.** No internet permission, no screen reading, no accounts. The build fails if a library adds a permission.
+- **Private by construction.** No internet permission, no accounts. Only the optional short video switch can look inside an app, and it acts in YouTube and Instagram alone. The build fails if a library adds a permission.
 - **Fast and small.** The app list is cached, so the first frame is complete. No polling anywhere. Kotlin and Compose foundation only.
 
 Runs on Android 8 and later, on phones, tablets and foldables, in English and Spanish.
@@ -32,6 +36,7 @@ Early version: tested automatically, not yet on many real phones.
 | `data/` | The app list, preferences, crash-safe JSON files |
 | `ui/` | All screens |
 | `service/PlainService.kt` | Accessibility service: which app is in front, and lock screen |
+| `service/ShortsService.kt` | A second, optional accessibility service: whether the short video player is open |
 | `service/QuietService.kt` | Notification listener: holds notifications with Android's own snooze, so nothing is copied |
 | `PauseActivity.kt` | "How long?" / "Time's up" over an app opened from elsewhere |
 

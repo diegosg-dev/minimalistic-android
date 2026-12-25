@@ -51,6 +51,9 @@ data class Prefs(
     /** The limits that hold right now. Stored flat, so files from older versions still load. */
     val timed: Set<String> = emptySet(),
     val budgets: Map<String, Int> = emptyMap(),
+    val breaks: Map<String, Int> = emptyMap(),
+    val waits: Map<String, Int> = emptyMap(),
+    val hours: List<Hours> = emptyList(),
     val slowToLoosen: Boolean = false,
     /** Looser limits that were asked for and start at [wantedAt], in wall-clock time. */
     val wanted: Rules? = null,
@@ -61,6 +64,8 @@ data class Prefs(
     val pauseSeconds: Int = 0,
 
     val statusBar: Boolean = false,
+    /** Whether the whole app list comes with the keyboard, like search does. */
+    val listKeyboard: Boolean = true,
     val haptics: Boolean = true,
     /** A small dot beside home apps with something new. */
     val dots: Boolean = false,
@@ -108,13 +113,14 @@ data class Prefs(
         if (id in hidden) copy(hidden = hidden - id)
         else copy(hidden = hidden + id, favourites = favourites - id)
 
-    val rules: Rules get() = Rules(timed, budgets, pauseSeconds, slowToLoosen)
+    val rules: Rules get() = Rules(timed, budgets, pauseSeconds, breaks, waits, hours, slowToLoosen)
 
     /** What settings show: the limits as the user last chose them, even if they have not started yet. */
     val chosen: Rules get() = wanted ?: rules
 
-    private fun with(r: Rules) = copy(
-        timed = r.timed, budgets = r.budgets, pauseSeconds = r.pauseSeconds, slowToLoosen = r.slowToLoosen,
+    /** Puts [r] in force as it is. Changes by the user go through [withRules]. */
+    fun with(r: Rules): Prefs = copy(
+        timed = r.timed, budgets = r.budgets, pauseSeconds = r.pauseSeconds, breaks = r.breaks, waits = r.waits, hours = r.hours, slowToLoosen = r.slowToLoosen,
     )
 
     /**

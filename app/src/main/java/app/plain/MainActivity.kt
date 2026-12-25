@@ -39,6 +39,7 @@ import app.plain.core.Rules
 import app.plain.service.Held
 import app.plain.service.PlainService
 import app.plain.service.QuietService
+import app.plain.service.ShortsService
 import app.plain.ui.LauncherHost
 import app.plain.ui.LauncherRoot
 import app.plain.ui.SystemPage
@@ -128,10 +129,10 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun changeRules(change: (Rules) -> Rules) = model.changeRules(change)
     override fun promptBefore(pkg: String): Prompt? = model.promptBefore(pkg)
-    override fun useToday(pkg: String) = model.usage.of(pkg)
+    override fun useToday(pkg: String) = model.useToday(pkg)
     override fun spent(pkg: String) = model.spent(pkg)
     override fun sessionLeft(pkg: String) = model.sessions.remaining(pkg, SystemClock.elapsedRealtime())
-    override fun startSession(pkg: String, minutes: Int, extra: Boolean) = model.startSession(pkg, minutes, extra)
+    override fun startSession(pkg: String, seconds: Int, extra: Boolean) = model.startSession(pkg, seconds, extra)
     override fun declined(pkg: String) = model.declined(pkg)
     override fun review() = model.review()
     override fun clearUsage() = model.clearUsage()
@@ -217,6 +218,7 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun openHomeSettings() { model.open(Intent(Settings.ACTION_HOME_SETTINGS)) }
     override fun isAccessEnabled() = PlainService.isEnabled(this)
+    override fun isShortsEnabled() = ShortsService.isEnabled(this)
     override fun openAccessSettings() { model.open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
 
     override fun showOwnInfo() {
@@ -224,6 +226,13 @@ class MainActivity : ComponentActivity(), LauncherHost {
     }
 
     override fun isQuietAllowed() = QuietService.isEnabled(this)
+
+    override fun openPip(pkg: String) {
+        val action = "android.settings.PICTURE_IN_PICTURE_SETTINGS"
+        if (!model.open(Intent(action, Uri.parse("package:$pkg"))) && !model.open(Intent(action))) {
+            model.open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+        }
+    }
 
     override fun openQuietAccess() {
         val mine = ComponentName(this, QuietService::class.java).flattenToString()

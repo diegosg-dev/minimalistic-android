@@ -3,9 +3,15 @@ package app.plain
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Intent
+import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.core.app.ApplicationProvider
+import app.plain.core.Feed
 import app.plain.service.PlainService
+import app.plain.service.ShortsService
+import app.plain.service.QuietService
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -58,7 +64,7 @@ class ServiceTest {
     @Test fun asksThenSaysWhenTimeIsUp() {
         window(insta)
         assertPrompt(timeUp = false)
-        app.model.startSession(insta, 5)
+        app.model.startSession(insta, 300)
         PlainService.sessionChanged()
         pass(4)
         assertNull(shown())
@@ -66,8 +72,55 @@ class ServiceTest {
         assertPrompt(timeUp = true)
     }
 
+    @Test fun backgroundDeadlineOnlyPausesTheExpiredPlayer() {
+        val listener = Robolectric.buildService(QuietService::class.java).create()
+        val video = MediaSession(app, "video")
+        val music = MediaSession(app, "music")
+        try {
+            listener.get().onListenerConnected()
+            val manager = shadowOf(listener.get().getSystemService(MediaSessionManager::class.java))
+            shadowOf(video.controller).setPackageName(insta)
+            shadowOf(music.controller).setPackageName("other.player")
+            manager.addController(video.controller)
+            manager.addController(music.controller)
+            val unrelated = shadowOf(music.controller.transportControls)
+            val before = unrelated.lastPerformedAction
+            app.model.startSession(insta, 30)
+            window(insta)
+            window("com.bank")
+            pass(1)
+            assertNull(shown())
+            assertEquals(PlaybackState.ACTION_PAUSE, shadowOf(video.controller.transportControls).lastPerformedAction)
+            assertEquals(before, unrelated.lastPerformedAction)
+
+            // Pressing play in the floating window, even much later, does not bring it back.
+            val controls = shadowOf(video.controller.transportControls)
+            val playing = PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
+            fun play() {
+                video.controller.transportControls.play()
+                shadowOf(video.controller).executeOnPlaybackStateChanged(playing)
+                ShadowLooper.idleMainLooper()
+            }
+            play()
+            assertEquals(PlaybackState.ACTION_PAUSE, controls.lastPerformedAction)
+            pass(5)
+            play()
+            assertEquals(PlaybackState.ACTION_PAUSE, controls.lastPerformedAction)
+            app.model.startSession(insta, 60, extra = true)
+            play()
+            assertEquals("time that was asked for", PlaybackState.ACTION_PLAY, controls.lastPerformedAction)
+            shadowOf(music.controller).executeOnPlaybackStateChanged(playing)
+            assertEquals(before, unrelated.lastPerformedAction)
+        } finally {
+            listener.get().onListenerDisconnected()
+            listener.destroy()
+            video.release()
+            music.release()
+        }
+    }
+
     @Test fun staysOutOfTheWayAfterLeaving() {
-        app.model.startSession(insta, 5)
+        app.model.startSession(insta, 300)
         window(insta)
         window("com.bank")
         pass(10)
@@ -75,7 +128,7 @@ class ServiceTest {
     }
 
     @Test fun keyboardsAndDialogsAreNotApps() {
-        app.model.startSession(insta, 5)
+        app.model.startSession(insta, 300)
         window(insta)
         window("com.bank", "android.app.AlertDialog")
         window("com.android.systemui", "android.widget.FrameLayout")
@@ -106,7 +159,7 @@ class ServiceTest {
         window(insta)
         pass(5)
         assertEquals("limit", shown()?.getStringExtra("kind"))
-        app.model.startSession(insta, 5, extra = true)
+        app.model.startSession(insta, 300, extra = true)
         pass(4)
         assertNull(shown())
         pass(1)
@@ -135,7 +188,7 @@ class ServiceTest {
     }
 
     @Test fun countsTimeOnlyWhileInFront() {
-        app.model.startSession(insta, 30)
+        app.model.startSession(insta, 1800)
         window(insta)
         pass(8)
         window("com.bank")
@@ -146,7 +199,7 @@ class ServiceTest {
     }
 
     @Test fun aDarkScreenIsNotTimeSpent() {
-        app.model.startSession(insta, 60)
+        app.model.startSession(insta, 3600)
         window(insta)
         pass(5)
         val power = shadowOf(app.getSystemService(android.os.PowerManager::class.java))
@@ -158,5 +211,67 @@ class ServiceTest {
         pass(2)
         window("com.bank")
         assertEquals(7L, app.model.spent(insta)?.today?.div(60_000))
+    }
+
+    @Test fun shortVideosAreNoticedInsideAnOpenApp() {
+        val feed = Feed.YouTube
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(feed.pkg, "${feed.pkg}.Main"))
+        app.model.changeRules { it.withBudget(feed.key, 5) }
+        window(feed.pkg)
+        pass(10)
+        assertNull(shown())
+        ShortsService.show(feed)
+        pass(4)
+        ShortsService.show(null)
+        pass(10)
+        assertNull(shown())
+        ShortsService.show(feed)
+        pass(1)
+        assertEquals("limit", shown()?.getStringExtra("kind"))
+        assertEquals(5, app.model.usage.of(feed.key).minutes)
+        assertEquals(20, app.model.usage.of(feed.pkg).minutes)
+        // Going elsewhere and back starts in the app, not in its short videos.
+        window("com.bank")
+        window(feed.pkg)
+        assertNull(shown())
+    }
+
+    @Test fun delayedSessionStopsAfterThirtySeconds() {
+        app.model.changeRules { it.toggledTimed(insta).withWait(insta, 10) }
+        window(insta)
+        assertEquals("ask", shown()?.getStringExtra("kind"))
+        app.model.startSession(insta, 30)
+        pass(1)
+        assertPrompt(timeUp = true)
+    }
+
+    @Test fun mandatoryBreakSurvivesLeavingAndReopening() {
+        app.model.changeRules { it.withBreak(insta, 5) }
+        app.model.startSession(insta, 30)
+        window(insta)
+        pass(1)
+        assertEquals("blocked", shown()?.getStringExtra("kind"))
+        window("com.bank")
+        window(insta)
+        assertEquals("blocked", shown()?.getStringExtra("kind"))
+        pass(5)
+        window(insta)
+        assertPrompt(timeUp = false)
+    }
+
+    @Test fun alwaysClosedNamesNoTime() {
+        app.model.changeRules { it.toggledTimed(insta).withBudget(insta, 0) }
+        window(insta)
+        val intent = shown()
+        assertEquals("closed", intent?.getStringExtra("kind"))
+        assertEquals(-1, intent?.getIntExtra("until", 0))
+    }
+
+    /** Android limits the service to these apps, so the two lists must agree. */
+    @Test fun theShortVideoServiceIsLimitedToItsApps() {
+        val xml = app.resources.getXml(R.xml.shorts_service)
+        while (xml.next() != org.xmlpull.v1.XmlPullParser.START_TAG) Unit
+        val names = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "packageNames")
+        assertEquals(Feed.entries.map { it.pkg }, names.split(','))
     }
 }
