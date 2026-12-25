@@ -15,6 +15,8 @@ data class AppEntry(
     val label: String,
     val system: Boolean = false,
     val work: Boolean = false,
+    /** A second copy of an app, like those of Samsung's Dual Messenger. */
+    val twin: Boolean = false,
     /** Set for a web page or shortcut that another app placed here; then [cls] is not used to open it. */
     val shortcut: String? = null,
 ) {

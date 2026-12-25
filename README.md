@@ -5,11 +5,12 @@
 A text-only Android home screen that helps you use your phone on purpose: a clock, a battery
 gauge, a vertical list of favourite apps, and a say in when apps and notifications may interrupt you.
 
-- **All apps.** Swipe right for a single alphabetical list. Swipe up to search. Both bring up the keyboard; the list can do without. Change either gesture in Settings → Gestures.
+- **All apps.** Swipe right for a single alphabetical list. Swipe up to search. Both bring up the keyboard; the list can do without. Settings → Gestures changes any of them, for example to Google Search or your browser. Swipe left is free.
 - **Bottom bar.** Tap today’s screen time for the app breakdown. Hold any shortcut to change it, or use Settings → Gestures → Bottom bar.
-- **Time limits.** Set a daily budget or choose a session each time. Delayed opening is off by default. Turn it on for an app to wait 5, 10 or 20 seconds before choosing 15, 30 or 45 seconds, a minute preset, or a custom number of minutes.
-- **When time runs out.** Extra time takes at least 10 seconds to unlock. Turn on “Block when time runs out” to take a 5, 15 or 30 minute break instead. With blocking on, the daily limit holds until tomorrow.
-- **Floating video.** In Time limits, choose the app and open Picture-in-picture to turn it off in Android. With accessibility and notification access, Plain also pauses the expired app’s player, and pauses it again if it is resumed. A player that ignores pause requests keeps going.
+- **Slow down.** One switch makes the usual time-wasters wait: 10 seconds, shown as a bar that runs out, then one time to say yes to. After a long session the next offer is about half as long. Change which apps it covers with a tap. Off by default.
+- **Time a day.** Give any app a number of minutes a day. When time is up, five more take a wait that grows each time, or turn on “Keep it closed for 15 minutes”. With that on, a daily limit holds until tomorrow.
+- **The week.** On Sundays one line under the clock says how the last seven days compare with the seven before. Tap it for the days and the apps that changed most.
+- **Floating video.** Slow down leads to Android’s picture-in-picture switches. With accessibility and notification access, Plain also pauses the expired app’s player, and pauses it again if it is resumed. A player that ignores pause requests keeps going.
 - **Closed hours.** Apps can keep hours, like a shop: closed at night, or while you work.
 - **Short videos.** YouTube Shorts and Instagram Reels count as apps of their own, with their own limits, while the rest of YouTube and Instagram stays open.
 - **Quiet deliveries.** Notifications can wait and arrive together. Calls, alarms, navigation and sign-in codes always get through.

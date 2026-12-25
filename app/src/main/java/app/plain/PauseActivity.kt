@@ -42,11 +42,11 @@ class PauseActivity : ComponentActivity() {
                         info = rememberHomeInfo(),
                         appName = model.catalog.collectAsState().value.nameFor(p.pkg),
                         prompt = p,
-                        waitSeconds = waitFor(p, prefs.rules.waitOf(p.pkg), use.extended),
-                        spent = remember(p) { model.spent(p.pkg) },
+                        waitSeconds = waitFor(p, use.extended),
+                        use = use,
                         lastMinutes = prefs.lastMinutes[p.pkg],
                         onPick = { seconds ->
-                            if (p is Prompt.Ask && seconds >= 60) model.update { it.copy(lastMinutes = it.lastMinutes + (p.pkg to seconds / 60)) }
+                            if (p is Prompt.Ask) model.update { it.copy(lastMinutes = it.lastMinutes + (p.pkg to seconds / 60)) }
                             // Out of the way first, so that the service sees the app itself in front again.
                             visible = false
                             model.startSession(p.pkg, seconds, extra = p.pastLimit)
@@ -73,6 +73,12 @@ class PauseActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible = true
+    }
+
+    /** In split screen this stays resumed while the app beside it is used. */
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        visible = isTopResumedActivity
     }
 
     // Already here, not in onStop: that can come seconds after another app has taken the screen, and

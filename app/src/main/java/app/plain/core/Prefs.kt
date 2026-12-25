@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class Act {
     None, Search, Apps, App, Notifications, QuickSettings, Lock, Recents, Settings, Clock, Calendar, Phone, Camera,
-    Torch, Inbox, Today, Battery;
+    Torch, Inbox, Today, Battery, Google;
 
     val opensList: Boolean get() = this == Search || this == Apps
 }
@@ -20,7 +20,7 @@ data class Action(val act: Act = Act.None, val app: String? = null)
 enum class Trigger(val default: Act) {
     SwipeUp(Act.Search),
     SwipeDown(Act.Notifications),
-    SwipeLeft(Act.Apps),
+    SwipeLeft(Act.None),
     SwipeRight(Act.Apps),
     DoubleTap(Act.Lock),
     TapClock(Act.Clock),
@@ -51,8 +51,7 @@ data class Prefs(
     /** The limits that hold right now. Stored flat, so files from older versions still load. */
     val timed: Set<String> = emptySet(),
     val budgets: Map<String, Int> = emptyMap(),
-    val breaks: Map<String, Int> = emptyMap(),
-    val waits: Map<String, Int> = emptyMap(),
+    val block: Boolean = false,
     val hours: List<Hours> = emptyList(),
     val slowToLoosen: Boolean = false,
     /** Looser limits that were asked for and start at [wantedAt], in wall-clock time. */
@@ -61,7 +60,8 @@ data class Prefs(
     val quiet: Quiet = Quiet(),
     /** The last choice per package, offered first next time. */
     val lastMinutes: Map<String, Int> = emptyMap(),
-    val pauseSeconds: Int = 0,
+    /** The apps to slow down once that is switched on. Null until the user changed what Plain picked. */
+    val picked: Set<String>? = null,
 
     val statusBar: Boolean = false,
     /** Whether the whole app list comes with the keyboard, like search does. */
@@ -83,6 +83,12 @@ data class Prefs(
     fun withFavourite(id: String): Prefs = if (id in favourites) this else copy(favourites = favourites + id)
 
     fun withoutFavourite(id: String): Prefs = copy(favourites = favourites - id)
+
+    /** The apps that wait before they open or, while none do, those that would. Only [installed] ones are suggested. */
+    fun slowed(installed: Set<String>): Set<String> = chosen.timed.ifEmpty { picked ?: (distracting intersect installed) }
+
+    /** Remembers [apps] for the switch. While the wait is on, the limits themselves are what counts. */
+    fun withPicked(apps: Set<String>): Prefs = if (chosen.timed.isEmpty() || apps.isEmpty()) copy(picked = apps) else this
 
     fun folder(id: String): Folder? = folders.firstOrNull { it.id == id }
 
@@ -113,14 +119,14 @@ data class Prefs(
         if (id in hidden) copy(hidden = hidden - id)
         else copy(hidden = hidden + id, favourites = favourites - id)
 
-    val rules: Rules get() = Rules(timed, budgets, pauseSeconds, breaks, waits, hours, slowToLoosen)
+    val rules: Rules get() = Rules(timed, budgets, block, hours, slowToLoosen)
 
     /** What settings show: the limits as the user last chose them, even if they have not started yet. */
     val chosen: Rules get() = wanted ?: rules
 
     /** Puts [r] in force as it is. Changes by the user go through [withRules]. */
     fun with(r: Rules): Prefs = copy(
-        timed = r.timed, budgets = r.budgets, pauseSeconds = r.pauseSeconds, breaks = r.breaks, waits = r.waits, hours = r.hours, slowToLoosen = r.slowToLoosen,
+        timed = r.timed, budgets = r.budgets, block = r.block, hours = r.hours, slowToLoosen = r.slowToLoosen,
     )
 
     /**

@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.Resources
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
@@ -16,14 +17,21 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.core.app.ApplicationProvider
+import androidx.core.app.NotificationCompat
+import app.plain.core.Arrival
 import app.plain.core.Feed
+import app.plain.core.Quiet
+import app.plain.core.Verdict
 import app.plain.service.PlainService
 import app.plain.service.ShortsService
 import app.plain.service.QuietService
 import java.time.Duration
+import java.time.LocalDateTime
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -247,7 +255,6 @@ class ServiceTest {
     }
 
     @Test fun delayedSessionStopsAfterThirtySeconds() {
-        app.model.changeRules { it.toggledTimed(insta).withWait(insta, 10) }
         window(insta)
         assertEquals("ask", shown()?.getStringExtra("kind"))
         app.model.startSession(insta, 30)
@@ -256,7 +263,7 @@ class ServiceTest {
     }
 
     @Test fun mandatoryBreakSurvivesLeavingAndReopening() {
-        app.model.changeRules { it.withBreak(insta, 5) }
+        app.model.changeRules { it.copy(block = true) }
         app.model.startSession(insta, 30)
         window(insta)
         pass(1)
@@ -264,7 +271,7 @@ class ServiceTest {
         window("com.bank")
         window(insta)
         assertEquals("blocked", shown()?.getStringExtra("kind"))
-        pass(5)
+        pass(15)
         window(insta)
         assertPrompt(timeUp = false)
     }
@@ -283,6 +290,13 @@ class ServiceTest {
         try {
             window(insta)
             assertNull("the question is still in front", shown())
+            // Split screen: still resumed, but the app beside it is the one in use.
+            pause.topActivityResumed(false)
+            window(insta)
+            assertPrompt(timeUp = false)
+            pause.topActivityResumed(true)
+            window(insta)
+            assertNull(shown())
             pause.pause()
             window(insta)
             assertPrompt(timeUp = false)
@@ -346,6 +360,40 @@ class ServiceTest {
             listener.get().onListenerDisconnected()
             listener.destroy()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun posted(pkg: String, build: Notification.Builder.() -> Unit = {}) = StatusBarNotification(
+        pkg, pkg, 1, null, 10_001, 0, 0, Notification.Builder(app, "c").apply(build).build(), Process.myUserHandle(), 0,
+    )
+
+    @Test fun thePhoneAppNeverWaitsHoweverItsNotificationsAreMarked() {
+        val listener = Robolectric.buildService(QuietService::class.java).create()
+        val quiet = Quiet(on = true, times = listOf(8 * 60), others = Arrival.Later)
+        val noon = LocalDateTime.of(2026, 12, 25, 12, 0)
+        assertEquals(Verdict.Pass, listener.get().verdict(posted("com.android.phone"), quiet, noon))
+        assertEquals(Verdict.Pass, listener.get().verdict(posted("com.samsung.android.cellbroadcastreceiver"), quiet, noon))
+        assertTrue(listener.get().verdict(posted("com.mail"), quiet, noon) is Verdict.Hold)
+        val hidden = Resources.getSystem().getString(Resources.getSystem().getIdentifier("redacted_notification_message", "string", "android"))
+        assertEquals("a code Android hid", Verdict.Pass, listener.get().verdict(posted("com.mail") { setContentText(hidden) }, quiet, noon))
+        listener.destroy()
+    }
+
+    @Test fun silentNotificationsAreRecognised() {
+        with(QuietService) {
+            assertFalse(posted("a").notification.isMarkedSilent())
+            assertFalse(posted("a") { setGroup("chat").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }.notification.isMarkedSilent())
+            assertTrue(NotificationCompat.Builder(app, "c").setSmallIcon(R.drawable.ic_phone).setSilent(true).build().isMarkedSilent())
+        }
+    }
+
+    /** Samsung's side panel belongs to an app Plain cannot see, and lies over the app in use. */
+    @Test fun smallWindowsOfHiddenAppsLeaveTheAppInFront() {
+        app.model.startSession(insta, 300)
+        window(insta)
+        window("com.samsung.panel", "com.samsung.panel.EdgePanel")
+        pass(5)
+        assertPrompt(timeUp = true)
     }
 
     @Test fun nonsenseSentToTheAddPageJustClosesIt() {

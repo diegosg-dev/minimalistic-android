@@ -49,6 +49,8 @@ import app.plain.ui.LauncherRoot
 import app.plain.ui.SystemPage
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.time.DayOfWeek
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.collectLatest
@@ -157,6 +159,7 @@ class MainActivity : ComponentActivity(), LauncherHost {
     override fun startSession(pkg: String, seconds: Int, extra: Boolean) = model.startSession(pkg, seconds, extra)
     override fun declined(pkg: String) = model.declined(pkg)
     override fun review() = model.review()
+    override fun sundayLook() = if (LocalDate.now().dayOfWeek == DayOfWeek.SUNDAY) model.review().week else null
     override fun clearUsage() = model.clearUsage()
     override fun shortcuts(app: AppEntry) = model.shortcutsOf(app)
     override fun unpin(app: AppEntry) = model.unpin(app)
@@ -207,6 +210,16 @@ class MainActivity : ComponentActivity(), LauncherHost {
         model.open(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, query))
     }
 
+    override fun openGoogle() {
+        val search = SearchManager.INTENT_ACTION_GLOBAL_SEARCH
+        // Without the Google app, whatever else searches on this phone, and at the very least a browser.
+        if (model.open(Intent(search).setPackage("com.google.android.googlequicksearchbox"))) return
+        if (model.open(Intent(search))) return
+        model.open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER))
+    }
+
+    override fun browsers() = model.browsers()
+
     override fun openNotifications() {
         if (!PlainService.openNotifications()) expandShade("expandNotificationsPanel")
     }
@@ -249,11 +262,8 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun isQuietAllowed() = QuietService.isEnabled(this)
 
-    override fun openPip(pkg: String) {
-        val action = "android.settings.PICTURE_IN_PICTURE_SETTINGS"
-        if (!model.open(Intent(action, Uri.parse("package:$pkg"))) && !model.open(Intent(action))) {
-            model.open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
-        }
+    override fun openPip() {
+        if (!model.open(Intent("android.settings.PICTURE_IN_PICTURE_SETTINGS"))) model.open(Intent(Settings.ACTION_APPLICATION_SETTINGS))
     }
 
     override fun openQuietAccess() {

@@ -1,8 +1,8 @@
 package app.plain.ui
 
 import android.text.format.DateFormat
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -10,36 +10,36 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
@@ -59,32 +59,36 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.plain.R
+import app.plain.core.AppDay
 import app.plain.core.Prompt
+import app.plain.core.Rules
 import app.plain.core.Spent
+import app.plain.core.offerAfter
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlinx.coroutines.delay
 
-/** One tap each. Anything else is on the dial. */
-private val presets = listOf(1, 5, 10, 20)
-private val extensions = listOf(1, 5, 15)
-
-/** Counts down in whole seconds. Not an animation, so turning animations off cannot skip the wait. */
+/** How much of the wait is left, from 1 to 0. Counted in real frames, so turning animations off cannot skip it. */
 @Composable
-private fun secondsLeft(seconds: Int): Int {
-    var left by remember(seconds) { mutableIntStateOf(seconds) }
+private fun waitLeft(seconds: Int): FloatState {
+    val left = remember(seconds) { mutableFloatStateOf(if (seconds > 0) 1f else 0f) }
     LaunchedEffect(seconds) {
-        while (left > 0) {
-            delay(1000)
-            left--
+        var before = withFrameNanos { it }
+        while (left.floatValue > 0f) {
+            val now = withFrameNanos { it }
+            // Time out of sight does not count.
+            val passed = (now - before).coerceAtMost(250_000_000L)
+            left.floatValue = (left.floatValue - passed / (seconds * 1e9f)).coerceAtLeast(0f)
+            before = now
         }
     }
     return left
@@ -96,101 +100,112 @@ fun PromptCard(
     appName: String,
     prompt: Prompt,
     waitSeconds: Int,
-    spent: Spent?,
+    use: AppDay,
     lastMinutes: Int?,
     /** Minutes left of the daily limit, if there is one. */
     leftToday: Int?,
     onPick: (Int) -> Unit,
     onClose: () -> Unit,
-) = if (prompt is Prompt.Ask) AskCard(appName, spent, waitSeconds, lastMinutes, leftToday, onPick, onClose)
-else StopCard(appName, prompt, spent, waitSeconds, onPick, onClose)
-
-/** Before a timed app opens. A time is one tap, so that leaving stays the easiest thing to do. */
-@Composable
-private fun AskCard(
-    appName: String, spent: Spent?, waitSeconds: Int, lastMinutes: Int?, leftToday: Int?, onPick: (Int) -> Unit, onClose: () -> Unit,
-) {
-    val left = secondsLeft(waitSeconds)
-    val most = (leftToday ?: 60).coerceIn(1, 60)
+) = Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 32.dp, bottom = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    val asking = prompt is Prompt.Ask
+    val left = waitLeft(waitSeconds)
+    val waiting by remember(left) { derivedStateOf { left.floatValue > 0f } }
     var dial by remember { mutableStateOf(false) }
-    var minutes by remember { mutableIntStateOf((lastMinutes ?: 30).coerceIn(1, most)) }
 
-    Column(Modifier.padding(horizontal = Grid.edge).padding(top = 22.dp, bottom = 18.dp)) {
-        CardTitle(appName)
-        if (spent != null) SpentRow(spent, Modifier.padding(top = 14.dp))
-        Label(
-            if (leftToday == null) stringResource(R.string.how_long) else pluralStringResource(R.plurals.how_long_left, most, most),
-            Modifier.padding(top = 20.dp, bottom = 12.dp), size = Type.note, color = Ink.dim, maxLines = 2,
-        )
-        when {
-            left > 0 -> Box(Modifier.fillMaxWidth().heightIn(min = 72.dp), Alignment.Center) { Countdown(left, waitSeconds) }
-            dial -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Dial(minutes, 208.dp, most) { minutes = it }
-                OutlineButton(
-                    pluralStringResource(R.plurals.open_for, minutes, minutes), Modifier.fillMaxWidth().padding(top = 18.dp),
-                ) { onPick(minutes * 60) }
-            }
-            else -> Column {
-                if (waitSeconds > 0) {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (seconds in listOf(15, 30, 45)) {
-                            OutlineButton(stringResource(R.string.seconds_short, seconds), Modifier.weight(1f)) { onPick(seconds) }
-                        }
-                    }
+    FitLabel(if (asking) appName else stopTitle(prompt), Modifier.semantics { heading() }, size = 32.sp)
+    val facts = usedToday(use, leftToday.takeIf { asking })
+    if (facts.isNotEmpty()) Label(
+        facts.joinToString(" · "), Modifier.padding(top = 6.dp), size = Type.note, color = Ink.dim, maxLines = 2, align = TextAlign.Center,
+    )
+    // The same height before and after the wait, so nothing moves when the bar has run out.
+    if (prompt is Prompt.Blocked) Spacer(Modifier.height(28.dp))
+    else Box(Modifier.fillMaxWidth().padding(top = if (dial) 18.dp else 24.dp, bottom = 4.dp).heightIn(min = if (asking) 116.dp else 84.dp), Alignment.Center) {
+        Crossfade(waiting, animationSpec = tween(420), label = "wait") { wait ->
+            Box(Modifier.fillMaxWidth(), Alignment.Center) {
+                when {
+                    wait -> WaitBar(left, waitSeconds)
+                    asking -> Choice(lastMinutes, leftToday, dial, { dial = true }, onPick)
+                    else -> SoftButton(pluralStringResource(R.plurals.more_minutes, Rules.EXTRA, Rules.EXTRA), Modifier.fillMaxWidth()) { onPick(Rules.EXTRA * 60) }
                 }
-                Times(presets.filter { it <= most }, lastMinutes, onPick) { dial = true }
             }
         }
-        PillButton(stringResource(R.string.not_now), Modifier.fillMaxWidth().padding(top = if (dial) 10.dp else 18.dp), onClick = onClose)
+    }
+    PillButton(if (asking) stringResource(R.string.not_now) else stringResource(R.string.close_app, appName), Modifier.fillMaxWidth(), onClick = onClose)
+}
+
+@Composable
+private fun stopTitle(prompt: Prompt): String = when (prompt) {
+    is Prompt.Blocked -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) } ?: stringResource(R.string.until_tomorrow)
+    is Prompt.LimitUp -> stringResource(R.string.limit_is_up)
+    is Prompt.Closed -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) } ?: stringResource(R.string.closed_always)
+    else -> stringResource(R.string.time_is_up)
+}
+
+/** Plain facts, no judgement. Nothing on the first visit of the day. */
+@Composable
+private fun usedToday(use: AppDay, leftToday: Int?): List<String> = listOfNotNull(
+    if (use.opens > 0) pluralStringResource(R.plurals.opened_today, use.opens, use.opens) else null,
+    when {
+        leftToday != null -> leftToday.coerceAtLeast(1).let { pluralStringResource(R.plurals.minutes_left, it, it) }
+        use.ms < 60_000 -> null
+        use.opens > 0 -> duration(use.ms)
+        else -> stringResource(R.string.time_today, duration(use.ms))
+    },
+)
+
+/** One time to say yes to, never longer than the last one. Any other is behind a second tap, on the dial. */
+@Composable
+private fun Choice(lastMinutes: Int?, leftToday: Int?, dial: Boolean, onDial: () -> Unit, onPick: (Int) -> Unit) {
+    val most = (leftToday ?: 60).coerceIn(1, 60)
+    var minutes by remember { mutableIntStateOf(offerAfter(lastMinutes).coerceIn(1, most)) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (dial) Dial(minutes, 208.dp, most) { minutes = it }
+        SoftButton(
+            pluralStringResource(R.plurals.open_for, minutes, minutes), Modifier.fillMaxWidth().padding(top = if (dial) 18.dp else 0.dp, bottom = if (dial) 6.dp else 0.dp),
+        ) { onPick(minutes * 60) }
+        if (!dial) Column(
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).quietClick(onClick = onDial).padding(top = 6.dp),
+            Arrangement.Center, Alignment.CenterHorizontally,
+        ) {
+            Label(stringResource(R.string.other_time))
+            Down(Modifier.padding(top = 7.dp))
+        }
     }
 }
 
-/** When the chosen time or the day's limit has run out. */
+/** A line of light that closes in on its middle. No numbers: there is nothing to count along with. */
 @Composable
-private fun StopCard(appName: String, prompt: Prompt, spent: Spent?, waitSeconds: Int, onPick: (Int) -> Unit, onClose: () -> Unit) {
-    val left = secondsLeft(waitSeconds)
-    val name = appName
-    Column(Modifier.padding(horizontal = Grid.edge).padding(top = 22.dp, bottom = 10.dp)) {
-        CardTitle(
-            when (prompt) {
-                is Prompt.Blocked -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) }
-                    ?: stringResource(R.string.until_tomorrow)
-                is Prompt.LimitUp -> stringResource(R.string.limit_is_up)
-                is Prompt.Closed -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) } ?: stringResource(R.string.closed_always)
-                else -> stringResource(R.string.time_is_up)
-            },
-        )
-        if (spent != null) SpentRow(spent, Modifier.padding(top = 14.dp))
-        PillButton(stringResource(R.string.close_app, name), Modifier.fillMaxWidth().padding(top = 22.dp), onClick = onClose)
-        if (prompt is Prompt.Blocked) return@Column
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Label(
-                if (left > 0) stringResource(R.string.more_time_in, left) else stringResource(R.string.more_time),
-                Modifier.weight(1f), size = Type.note, color = Ink.dim, tabular = true,
-            )
-            extensions.forEach { m ->
-                val label = pluralStringResource(R.plurals.minutes, m, m)
-                Box(
-                    Modifier.size(52.dp, 48.dp).alpha(if (left > 0) 0.35f else 1f).quietClick(left == 0) { onPick(m * 60) }
-                        .semantics { contentDescription = label },
-                    Alignment.Center,
-                ) { Label("+$m", size = Type.body, color = Ink.dim, tabular = true) }
-            }
-        }
+private fun WaitBar(left: FloatState, seconds: Int) {
+    val secondsLeft by remember(left, seconds) { derivedStateOf { ceil(left.floatValue * seconds).toInt() } }
+    val label = stringResource(R.string.wait_seconds, secondsLeft)
+    Canvas(Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = label }) {
+        val thick = 6.dp.toPx()
+        val part = left.floatValue
+        drawLine(Ink.track, Offset(thick / 2, center.y), Offset(size.width - thick / 2, center.y), thick, StrokeCap.Round)
+        val half = (size.width - thick) / 2 * part
+        val from = Offset(center.x - half, center.y)
+        val to = Offset(center.x + half, center.y)
+        // The last bit fades instead of stopping as a dot.
+        val light = (part / 0.05f).coerceAtMost(1f)
+        for (step in GLOW downTo 1) drawLine(Ink.text, from, to, thick + step * 1.2.dp.toPx(), StrokeCap.Round, alpha = 0.011f * light)
+        drawLine(Ink.text, from, to, thick, StrokeCap.Round, alpha = light)
     }
 }
+
+/** Many faint layers, so that the light has no edges. */
+private const val GLOW = 24
 
 @Composable
 fun clockTime(at: Long): String = DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(at))
 
-/** The prompt over an app that was opened from elsewhere: the same card, under the home clock. */
+/** The prompt over an app that was opened from elsewhere: the same card, over the home clock. */
 @Composable
 fun PauseScreen(
     info: HomeInfo,
     appName: String,
     prompt: Prompt,
     waitSeconds: Int,
-    spent: Spent?,
+    use: AppDay,
     lastMinutes: Int?,
     onPick: (Int) -> Unit,
     onClose: () -> Unit,
@@ -199,16 +214,17 @@ fun PauseScreen(
     val enter = remember(prompt) { Animatable(0f) }
     LaunchedEffect(enter) { enter.animateTo(1f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) }
     Box(Modifier.fillMaxSize().background(Ink.back)) {
-        Box(Modifier.sidePadding().alpha(0.4f).clearAndSetSemantics { }) { Clock(info) { } }
+        Box(Modifier.fillMaxSize().blur(SOFT).sidePadding().alpha(0.28f).clearAndSetSemantics { }) { Clock(info) { } }
         // Nothing underneath can be touched.
         Box(Modifier.fillMaxSize().pointerInput(Unit) { })
-        CardFrame(
-            Modifier.align(Alignment.BottomCenter).cardMargins().graphicsLayer {
+        PromptFrame(
+            Modifier.align(Alignment.Center).cardMargins().graphicsLayer {
                 alpha = enter.value
-                translationY = (1f - enter.value) * 40.dp.toPx()
+                scaleX = 0.94f + 0.06f * enter.value
+                scaleY = scaleX
             },
         ) {
-            key(prompt) { PromptCard(appName, prompt, waitSeconds, spent, lastMinutes, leftToday, onPick, onClose) }
+            key(prompt) { PromptCard(appName, prompt, waitSeconds, use, lastMinutes, leftToday, onPick, onClose) }
         }
     }
 }
@@ -229,46 +245,11 @@ fun SpentRow(spent: Spent, modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-private fun Countdown(left: Int, of: Int) {
-    val fraction by animateFloatAsState((left - 1f) / of, tween(1000, easing = LinearEasing), label = "countdown")
-    val label = stringResource(R.string.wait_seconds, left)
-    Ring(fraction, Modifier.semantics(mergeDescendants = true) { contentDescription = label }, diameter = 72.dp, animated = false) {
-        Label(left.toString(), Modifier.clearAndSetSemantics { }, size = 24.sp, weight = FontWeight.Light, tabular = true)
-    }
-}
-
-/** The times side by side in one frame. The last choice is lit, so repeating it needs no thought. */
-@Composable
-private fun Times(options: List<Int>, last: Int?, onPick: (Int) -> Unit, onOther: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    val line = Ink.line
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(shape).border(1.dp, line, shape)) {
-        options.forEach { m ->
-            val label = pluralStringResource(R.plurals.minutes, m, m)
-            Column(
-                Modifier.weight(1f).heightIn(min = 72.dp).fillMaxHeight().background(if (m == last) line else Ink.panel)
-                    .quietClick { onPick(m * 60) }.semantics { contentDescription = label },
-                Arrangement.Center, Alignment.CenterHorizontally,
-            ) {
-                Label(m.toString(), size = 24.sp, weight = FontWeight.Light, tabular = true)
-                Label(stringResource(R.string.min), size = 12.sp, color = Ink.dim)
-            }
-            Box(Modifier.width(1.dp).fillMaxHeight().background(line))
-        }
-        Box(
-            Modifier.weight(1f).heightIn(min = 72.dp).fillMaxHeight()
-                .background(if (last != null && last !in options) line else Ink.panel).quietClick(onClick = onOther),
-            Alignment.Center,
-        ) { FitLabel(stringResource(R.string.other), size = 15.sp) }
-    }
-}
-
 /** One turn is an hour. Drag anywhere on it, or tap a point. */
 @Composable
 private fun Dial(minutes: Int, diameter: Dp, most: Int, onChange: (Int) -> Unit) {
     val text = Ink.text
-    val line = Ink.line
+    val line = Ink.track
     val haptics = LocalHapticFeedback.current
     val current by rememberUpdatedState(minutes)
     val change by rememberUpdatedState(onChange)

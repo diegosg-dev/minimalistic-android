@@ -43,9 +43,9 @@ class Limits(
     /** Milliseconds until the next closed hours of [pkg]. */
     fun closesIn(pkg: String): Long? = at?.let { now -> hoursOf(pkg).mapNotNull { it.msToStart(now) }.minOrNull() }
 
-    fun timed(pkg: String) = pkg !in exempt && (pkg in rules.timed || pkg in rules.waits)
+    fun timed(pkg: String) = pkg !in exempt && pkg in rules.timed
 
-    fun breakMinutes(pkg: String) = if (pkg in exempt) 0 else rules.breaks[pkg] ?: 0
+    fun breakMinutes(pkg: String) = if (pkg in exempt || !rules.block) 0 else Rules.BREAK
 
     /** Null without a daily limit; zero or less once it is used up. */
     fun left(pkg: String): Long? =
@@ -135,15 +135,15 @@ class SessionTracker(saved: Map<String, Long> = emptyMap()) {
     }
 
     private companion object {
-        const val MAX_BREAK_MS = Rules.MAX_BREAK * 60_000L
+        const val MAX_BREAK_MS = Rules.BREAK * 60_000L
     }
 }
 
-/** Extra time gets slower to get: ten seconds more for each time it was asked for today. */
-fun waitFor(prompt: Prompt, pauseSeconds: Int, extendedToday: Int): Int = when (prompt) {
-    is Prompt.Ask -> pauseSeconds
+/** Seconds to wait. Extra time gets slower to get: ten seconds more for each time it was asked for today. */
+fun waitFor(prompt: Prompt, extendedToday: Int): Int = when (prompt) {
+    is Prompt.Ask -> Rules.WAIT
     is Prompt.Blocked -> 0
-    is Prompt.Closed -> (maxOf(pauseSeconds, 30) + 10 * extendedToday).coerceAtMost(60)
-    is Prompt.TimeUp -> (maxOf(pauseSeconds, 10) + 10 * extendedToday).coerceAtMost(60)
-    is Prompt.LimitUp -> (maxOf(pauseSeconds, 15) + 10 * extendedToday).coerceAtMost(60)
+    is Prompt.Closed -> (30 + 10 * extendedToday).coerceAtMost(60)
+    is Prompt.TimeUp -> (10 + 10 * extendedToday).coerceAtMost(60)
+    is Prompt.LimitUp -> (15 + 10 * extendedToday).coerceAtMost(60)
 }

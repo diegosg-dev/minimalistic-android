@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -67,7 +68,7 @@ class LauncherModel(
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
     private val userManager = context.getSystemService(UserManager::class.java)
 
-    private val prefsFile = JsonFile(File(context.filesDir, "prefs.json"), Prefs.serializer(), scope, io)
+    private val prefsFile = JsonFile(File(context.filesDir, "prefs.json"), PrefsFormat, scope, io)
     private val appsFile =
         JsonFile(File(context.noBackupFilesDir, "apps.json"), ListSerializer(AppEntry.serializer()), scope, io)
     private val sessionsFile =
@@ -253,6 +254,9 @@ class LauncherModel(
         val me = Process.myUserHandle()
         launcherApps.profiles.flatMap { profile ->
             val serial = userManager.getSerialNumberForUser(profile)
+            val type = if (profile != me && Build.VERSION.SDK_INT >= 35) runCatching { launcherApps.getLauncherUserInfo(profile)?.userType }.getOrNull() else null
+            val work = profile != me && (type == null || type == UserManager.USER_TYPE_PROFILE_MANAGED)
+            val twin = profile != me && !work
             launcherApps.getActivityList(null, profile)
                 .filter { it.componentName.packageName != context.packageName }
                 .map {
@@ -262,9 +266,10 @@ class LauncherModel(
                         user = serial,
                         label = it.label?.toString()?.trim().orEmpty().ifEmpty { it.componentName.packageName },
                         system = it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0,
-                        work = profile != me,
+                        work = work,
+                        twin = twin,
                     )
-                } + pinned(profile, serial, work = profile != me)
+                } + pinned(profile, serial, work).map { it.copy(twin = twin) }
         }.distinctBy { it.id }
     } catch (e: RuntimeException) {
         // The system server can be busy or a profile can vanish mid-query. Keep the last good list.
@@ -300,7 +305,7 @@ class LauncherModel(
         val flags = ShortcutQuery.FLAG_MATCH_DYNAMIC or ShortcutQuery.FLAG_MATCH_MANIFEST
         return shortcuts(user, flags, app.pkg).filter { it.isEnabled }
             .sortedWith(compareBy<ShortcutInfo> { it.isDynamic }.thenBy { it.rank })
-            .take(4).map { it.entry(app.user, app.work) }
+            .take(4).map { it.entry(app.user, app.work).copy(twin = app.twin) }
     }
 
     /** Puts a freshly accepted shortcut on home if there is room; it is in the app list either way. */
@@ -337,6 +342,14 @@ class LauncherModel(
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    /** Only browsers answer for an address without a site; apps that open links of their own do not. */
+    fun browsers(): Set<String> = try {
+        val web = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
+        context.packageManager.queryIntentActivities(web, PackageManager.MATCH_ALL).mapTo(HashSet()) { it.activityInfo.packageName }
+    } catch (_: RuntimeException) {
+        emptySet()
+    }
+
     fun startSession(pkg: String, seconds: Int, extra: Boolean = false) {
         val duration = seconds * 1_000L
         val closes = if (extra) null else limits().closesIn(pkg)
@@ -351,7 +364,7 @@ class LauncherModel(
 
     // ---- Backup file ----
 
-    fun export(): String = backupJson.encodeToString(Prefs.serializer(), _prefs.value)
+    fun export(): String = backupJson.encodeToString(PrefsFormat, _prefs.value)
 
     /** False if [text] is not a Plain backup. Limits that are slow to loosen stay that way. */
     fun import(text: String): Boolean {
@@ -359,7 +372,7 @@ class LauncherModel(
             val json = backupJson.parseToJsonElement(text) as? JsonObject ?: return false
             // Everything has a default, so any other JSON file would pass for a backup and wipe the setup.
             if (Prefs.serializer().descriptor.elementNames.none { it in json }) return false
-            backupJson.decodeFromJsonElement(Prefs.serializer(), json).checked()
+            backupJson.decodeFromJsonElement(PrefsFormat, json).checked()
         } catch (_: IllegalArgumentException) {
             return false
         }

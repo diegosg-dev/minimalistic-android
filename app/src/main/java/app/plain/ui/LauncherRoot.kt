@@ -3,6 +3,8 @@ package app.plain.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,6 +14,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -25,6 +28,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
@@ -58,6 +63,8 @@ import app.plain.core.Review
 import app.plain.core.Rules
 import app.plain.core.Spent
 import app.plain.core.Trigger
+import app.plain.core.WeekBack
+import app.plain.core.distracting
 import app.plain.core.ownerOf
 import app.plain.core.pastLimit
 import app.plain.core.waitFor
@@ -87,6 +94,8 @@ interface LauncherHost {
     fun startSession(pkg: String, seconds: Int, extra: Boolean = false)
     fun declined(pkg: String)
     fun review(): Review
+    /** The week compared with the one before, on Sundays only. */
+    fun sundayLook(): WeekBack?
     fun clearUsage()
 
     fun shortcuts(app: AppEntry): List<AppEntry>
@@ -102,6 +111,10 @@ interface LauncherHost {
     fun openQuickSettings()
     fun showRecents(): Boolean
     fun searchWeb(query: String)
+    /** Google's own search box, ready to type in. */
+    fun openGoogle()
+    /** Packages of the web browsers on this phone. */
+    fun browsers(): Set<String>
     fun lockScreen(): Boolean
     fun openSystem(page: SystemPage)
     fun openBatterySettings()
@@ -114,7 +127,7 @@ interface LauncherHost {
     fun isShortsEnabled(): Boolean
     fun openAccessSettings()
     fun isQuietAllowed(): Boolean
-    fun openPip(pkg: String)
+    fun openPip()
     fun openQuietAccess()
     fun held(): List<Held>
     fun openHeld(item: Held)
@@ -140,7 +153,7 @@ private sealed interface Layer {
     data class Sub(val target: SettingsTarget) : Page {
         override val depth = when (target) {
             SettingsTarget.Gestures, SettingsTarget.HomeApps, SettingsTarget.More -> 2
-            SettingsTarget.QuietApps, SettingsTarget.Inbox -> 4
+            SettingsTarget.SlowApps, SettingsTarget.QuietApps, SettingsTarget.Inbox, SettingsTarget.Week -> 4
             else -> 3
         }
     }
@@ -281,6 +294,7 @@ fun LauncherRoot(
             Act.Inbox -> withQuiet { go(SettingsTarget.Inbox) }
             Act.Today -> go(SettingsTarget.Today)
             Act.Battery -> host.openSystem(SystemPage.Battery)
+            Act.Google -> host.openGoogle()
         }
     }
 
@@ -292,6 +306,25 @@ fun LauncherRoot(
         // The first access goes on top, so it is asked for first and the second only after it.
         if (added.any { Feed.of(it) != null }) needShorts()
         if (added.isNotEmpty()) needAccess()
+    }
+
+    val slowable = remember(catalog) { catalog.packages.map { it.entry.pkg }.toSet() - host.exempt }
+
+    /** One tap for all of them. Which apps they were is kept for the next time. */
+    fun switchSlow(on: Boolean) {
+        if (!on) {
+            host.update { it.copy(picked = it.chosen.timed) }
+            return changeLimits { it.copy(timed = emptySet()) }
+        }
+        val apps = host.prefs.value.slowed(slowable).ifEmpty { distracting intersect slowable }
+        if (apps.isEmpty()) go(SettingsTarget.SlowApps) else changeLimits { it.copy(timed = apps) }
+    }
+
+    fun toggleSlow(pkg: String) {
+        val now = host.prefs.value
+        val next = now.slowed(slowable).let { if (pkg in it) it - pkg else it + pkg }
+        host.update { it.withPicked(next) }
+        if (now.chosen.timed.isNotEmpty()) changeLimits { it.copy(timed = next) }
     }
 
     fun changeQuiet(change: (Quiet) -> Quiet) = host.update { it.copy(quiet = change(it.quiet)) }
@@ -321,6 +354,9 @@ fun LauncherRoot(
 
     PlainTheme(prefs) {
         // TalkBack must not wander into what is underneath an open page or menu.
+        val asking = layers.lastOrNull() as? Layer.Ask
+        val soft by animateDpAsState(if (asking == null) 0.dp else SOFT, tween(260), label = "soft")
+        val focus = if (soft > 0.dp) Modifier.blur(soft) else Modifier
         val underneath = if (layers.isEmpty()) Modifier else Modifier.clearAndSetSemantics { }
         Box(Modifier.fillMaxSize().background(Ink.back)) {
             // Minutes left only need to be right to the minute, so the clock's own tick is enough.
@@ -334,13 +370,15 @@ fun LauncherRoot(
             HomePane(
                 info, prefs, catalog.favourites, catalog::nameOf, notice,
                 panes, homeActions,
-                Modifier.pane({ panes.progress < 1f }) {
+                focus.pane({ panes.progress < 1f }) {
                     val p = panes.progress
                     alpha = 1f - 0.75f * p
                     scaleX = 1f - 0.06f * p
                     scaleY = scaleX
                 }.then(if (panes.open) Modifier.clearAndSetSemantics { } else underneath),
                 screenTime = remember(today) { today?.ms },
+                week = remember(visits, info.date, accessEnabled) { if (accessEnabled) host.sundayLook() else null }
+                    ?.let { Notice(weekLine(it)) { go(SettingsTarget.Week) } },
                 status = { leftText[it.entry.pkg] },
                 waiting = if (prefs.dots) waiting else emptySet(),
             )
@@ -352,7 +390,7 @@ fun LauncherRoot(
                 onSettings = homeActions.settings,
                 onSearchWeb = host::searchWeb,
                 onSystem = host::openSystem,
-                Modifier.pane({ panes.progress > 0f }) {
+                focus.pane({ panes.progress > 0f }) {
                     // A solid sheet that follows the finger in from the side it was pulled from.
                     val away = 1f - panes.progress
                     when (panes.side) {
@@ -367,6 +405,10 @@ fun LauncherRoot(
             )
 
             val page: Layer.Page = layers.lastOrNull { it is Layer.Page } as Layer.Page? ?: Layer.Home
+            // Pages fade into each other. Without something solid behind them, home shines through halfway.
+            val behind by animateFloatAsState(if (page == Layer.Home) 0f else 1f, tween(130), label = "behind")
+            val back = Ink.back
+            Spacer(Modifier.fillMaxSize().drawBehind { if (behind > 0f) drawRect(back, alpha = behind) })
             AnimatedContent(
                 page,
                 transitionSpec = {
@@ -401,11 +443,22 @@ fun LauncherRoot(
                             keepStrict, ::back,
                         )
                         SettingsTarget.More -> MoreSettingsPage(prefs, catalog, accessEnabled, quietAllowed, ::go, ::back)
-                        SettingsTarget.Strictness -> StrictnessPage(prefs, changeLimits, keepStrict, ::back)
+                        SettingsTarget.Slow -> SlowPage(
+                            prefs, catalog, slowable, shortsEnabled, quietAllowed, changeLimits, ::switchSlow, ::toggleSlow,
+                            onAdd = { go(SettingsTarget.SlowApps) }, onShorts = ::needShorts, onQuiet = { withQuiet { } }, onPip = host::openPip, keepStrict, ::back,
+                        )
+                        SettingsTarget.SlowApps -> {
+                            val first = remember { prefs.slowed(slowable) }
+                            val apps = remember(catalog) { catalog.packages.filter { it.entry.pkg !in host.exempt }.sortedBy { it.entry.pkg !in first } }
+                            PickAppsPage(
+                                stringResource(R.string.add_app), null, apps, { it.entry.pkg in prefs.slowed(slowable) }, true, { toggleSlow(it.entry.pkg) }, ::back,
+                            )
+                        }
                         SettingsTarget.Today -> TodayPage(
                             remember(visits, info.time) { host.review() }, catalog, accessEnabled, prefs.slowToLoosen && prefs.budgets.isNotEmpty(), ::needAccess,
-                            onClear = { host.clearUsage(); visits++ }, ::back,
+                            onClear = { host.clearUsage(); visits++ }, onWeek = { go(SettingsTarget.Week) }, ::back,
                         )
+                        SettingsTarget.Week -> remember(visits) { host.review().week }?.let { WeekPage(it, catalog, ::back) }
                         SettingsTarget.Quiet -> QuietPage(
                             prefs.quiet, prefs.dots, quietAllowed, remember(visits, info.time) { host.held().size }, catalog,
                             onSwitch = { on -> if (on) withQuiet { changeQuiet { it.copy(on = true) } } else changeQuiet { it.copy(on = false) } },
@@ -472,7 +525,7 @@ fun LauncherRoot(
                         )
                     }
                     is Layer.ActionFor -> ActionPage(
-                        shown.trigger, prefs, catalog, { setAction(shown.trigger, it) }, { layers.add(Layer.PickApp(shown.trigger)) }, ::back,
+                        shown.trigger, prefs, catalog, remember { host.browsers() }, { setAction(shown.trigger, it) }, { layers.add(Layer.PickApp(shown.trigger)) }, ::back,
                     )
                     is Layer.PickApp -> PickAppPage(
                         shown.trigger, catalog.apps, prefs.action(shown.trigger).app,
@@ -484,22 +537,22 @@ fun LauncherRoot(
                 }
             }
 
-            Sheet(layers.lastOrNull() as? Layer.Panel, onDismiss = ::back) { panel ->
+            Question(asking, onDismiss = ::back) { ask ->
+                val pkg = ask.app.entry.pkg
+                PromptCard(
+                    ask.app.name, ask.prompt, waitFor(ask.prompt, ask.use.extended), ask.use,
+                    prefs.lastMinutes[pkg], prefs.budgets[pkg]?.let { it - ask.use.minutes },
+                    onPick = { seconds ->
+                        if (ask.prompt is Prompt.Ask) host.update { it.copy(lastMinutes = it.lastMinutes + (pkg to seconds / 60)) }
+                        host.startSession(pkg, seconds, extra = ask.prompt.pastLimit)
+                        host.launch(ask.app.entry)
+                    },
+                    onClose = ::back,
+                )
+            }
+            Sheet(layers.lastOrNull().takeIf { it !is Layer.Ask } as? Layer.Panel, onDismiss = ::back) { panel ->
                 when (panel) {
-                    is Layer.Ask -> {
-                        val pkg = panel.app.entry.pkg
-                        val asking = panel.prompt is Prompt.Ask
-                        PromptCard(
-                            panel.app.name, panel.prompt, waitFor(panel.prompt, prefs.rules.waitOf(pkg), panel.use.extended),
-                            remember { host.spent(pkg) }, prefs.lastMinutes[pkg], prefs.budgets[pkg]?.let { it - panel.use.minutes },
-                            onPick = { seconds ->
-                                if (asking && seconds >= 60) host.update { it.copy(lastMinutes = it.lastMinutes + (pkg to seconds / 60)) }
-                                host.startSession(pkg, seconds, extra = panel.prompt.pastLimit)
-                                host.launch(panel.app.entry)
-                            },
-                            onClose = ::back,
-                        )
-                    }
+                    is Layer.Ask -> Unit
                     is Layer.Menu -> Menu(
                         panel, prefs, catalog, host,
                         onShortcut = { layers.remove(panel); open(AppItem(it, it.label)) },
@@ -541,9 +594,7 @@ fun LauncherRoot(
                             }
                         }
                     }
-                    is Layer.LimitsOf -> LimitForm(panel.app, prefs, changeLimits, quietAllowed, onQuiet = { withQuiet { } }) {
-                        host.openPip(ownerOf(panel.app.entry.pkg))
-                    }
+                    is Layer.LimitsOf -> LimitForm(panel.app, prefs, changeLimits)
                     is Layer.HoursTime -> prefs.chosen.hours.firstOrNull { it.key == panel.key }?.let { hours ->
                         TimeForm(
                             stringResource(if (panel.start) R.string.closes else R.string.opens), if (panel.start) hours.start else hours.end,

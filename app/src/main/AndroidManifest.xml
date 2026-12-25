@@ -63,6 +63,7 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
+            android:resizeableActivity="false"
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:taskAffinity="app.plain.pause" />
 

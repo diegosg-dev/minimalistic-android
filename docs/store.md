@@ -11,7 +11,7 @@ Drafts. Nothing here has been submitted.
 Plain is a home screen without icons, badges or feeds. Your apps are words, and a few of them can share a folder. The rest is up to you.
 
 HOW LONG?
-Choose the apps that eat your time. Plain asks how long before they open, and tells you when time is up. Leaving is always the big button. You can also make an app wait before it opens, give it a number of minutes a day, or close it at certain hours. Choose a break when time runs out or allow extra time after a wait. With notification access, Plain can ask the app to pause playback.
+One switch slows down the apps that eat your time. They wait ten seconds, then Plain asks how long, and tells you when time is up. Leaving is always the big button. You can also give an app a number of minutes a day, or close it at certain hours. Choose a break when time runs out or allow extra time after a wait. With notification access, Plain can ask the app to pause playback.
 
 SHORT VIDEOS
 Give YouTube Shorts and Instagram Reels limits of their own, and keep the rest of both apps.

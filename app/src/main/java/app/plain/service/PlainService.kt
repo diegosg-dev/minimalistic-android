@@ -61,7 +61,7 @@ class PlainService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString() ?: return
         if (cls == PauseActivity::class.java.name) return
-        if (!isActivity(pkg, cls)) return
+        if (!isActivity(pkg, cls, event.isFullScreen)) return
         front = pkg
         lookAgain()
     }
@@ -73,14 +73,15 @@ class PlainService : AccessibilityService() {
     }
 
     /** Keyboards, dialogs, menus and the notification shade also report window changes; skip those. */
-    private fun isActivity(pkg: String, cls: String): Boolean {
+    private fun isActivity(pkg: String, cls: String, fullScreen: Boolean): Boolean {
         if (pkg == "android" || pkg == "com.android.systemui") return false
         return try {
             packageManager.getActivityInfo(ComponentName(pkg, cls), 0)
             true
         } catch (_: PackageManager.NameNotFoundException) {
-            // Either a plain window of a visible app, or an app that has no launcher icon.
-            !cls.startsWith("android.") && !cls.startsWith("androidx.") && !isVisible(pkg)
+            // Either a plain window of a visible app, or an app that has no launcher icon. The second kind also
+            // has small windows over other apps, like Samsung's side panel, and those leave the app where it is.
+            fullScreen && !cls.startsWith("android.") && !cls.startsWith("androidx.") && !isVisible(pkg)
         }
     }
 

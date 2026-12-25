@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.plain.R
+import app.plain.core.AppEntry
 
 /** Content melts into the background at the edges instead of being cut off. */
 @Composable
@@ -188,6 +190,13 @@ private fun Line(label: String, value: String?, note: String?, arrow: Boolean, o
     }
 }
 
+/** Tells apart two apps with the same name. */
+@Composable
+fun ProfileTag(entry: AppEntry, modifier: Modifier = Modifier) {
+    val tag = if (entry.work) R.string.work else if (entry.twin) R.string.twin else return
+    Label(stringResource(tag), modifier, size = 13.sp, color = Ink.dim)
+}
+
 /** Leads to more. */
 @Composable
 fun Chevron(modifier: Modifier = Modifier) = Canvas(modifier.size(6.dp, 10.dp)) {
@@ -198,8 +207,17 @@ fun Chevron(modifier: Modifier = Modifier) = Canvas(modifier.size(6.dp, 10.dp)) 
     drawLine(Ink.dim, Offset(tip, size.height / 2), Offset(w / 2, size.height), w, StrokeCap.Round)
 }
 
+/** Opens more right below. */
 @Composable
-fun SwitchRow(label: String, on: Boolean, edge: Dp = Grid.edge, height: Dp = Grid.line, onChange: (Boolean) -> Unit) {
+fun Down(modifier: Modifier = Modifier) = Canvas(modifier.size(14.dp, 7.dp)) {
+    val w = 1.6.dp.toPx()
+    val tip = Offset(center.x, size.height - w / 2)
+    drawLine(Ink.dim, Offset(w / 2, w / 2), tip, w, StrokeCap.Round)
+    drawLine(Ink.dim, tip, Offset(size.width - w / 2, w / 2), w, StrokeCap.Round)
+}
+
+@Composable
+fun SwitchRow(label: String, on: Boolean, edge: Dp = Grid.edge, height: Dp = Grid.line, note: String? = null, faint: Boolean = false, onChange: (Boolean) -> Unit) {
     val source = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
     Row(
@@ -208,11 +226,14 @@ fun SwitchRow(label: String, on: Boolean, edge: Dp = Grid.edge, height: Dp = Gri
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                 onChange(it)
             }
-            .padding(horizontal = edge, vertical = 8.dp),
+            .padding(horizontal = edge, vertical = if (note == null) 8.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Label(label, Modifier.weight(1f).padding(end = 16.dp), maxLines = 2)
-        Toggle(on)
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Label(label, maxLines = 2, color = if (faint) Ink.dim else Ink.text)
+            if (note != null) Label(note, Modifier.padding(top = 4.dp), size = 14.sp, color = Ink.dim, maxLines = 8, lineHeight = 20.sp)
+        }
+        Box(Modifier.alpha(if (faint) 0.5f else 1f)) { Toggle(on) }
     }
 }
 
@@ -289,6 +310,15 @@ fun OutlineButton(text: String, modifier: Modifier = Modifier, onClick: () -> Un
     Box(
         modifier.clip(CircleShape).border(1.dp, Ink.line, CircleShape).heightIn(min = 52.dp).quietClick(onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 12.dp),
+        Alignment.Center,
+    ) { FitLabel(text, size = 16.sp) }
+}
+
+/** Like [OutlineButton], for a card that is lighter than the page. */
+@Composable
+fun SoftButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.quietClick(onClick = onClick).clip(CircleShape).background(Ink.track).heightIn(min = 52.dp).padding(horizontal = 24.dp, vertical = 12.dp),
         Alignment.Center,
     ) { FitLabel(text, size = 16.sp) }
 }

@@ -85,6 +85,7 @@ class ScreenshotTest {
         compose.waitForIdle(); shot("menu")
     }
     private val some = Spent(12 * 60_000L, 162 * 60_000L)
+    private val used = AppDay(opens = 4, ms = 12 * 60_000L)
     private fun hold(text: String) { compose.onNodeWithText(text).performTouchInput { longClick() }; compose.waitForIdle() }
     private fun ask(app: String = "Spotify") {
         host.update { it.copy(timed = setOf(entry(app).pkg)) }
@@ -93,21 +94,21 @@ class ScreenshotTest {
 
     @Test fun askFirstTime() { ask(); shot("ask") }
     @Test fun askAgain() {
-        host.time = some
+        host.use = used
         host.update { it.copy(lastMinutes = mapOf(entry("Spotify").pkg to 10)) }
         ask(); shot("ask-again")
     }
-    @Test fun askOther() { host.time = some; ask(); tap("Other"); shot("ask-other") }
+    @Test fun askOther() { host.use = used; ask(); tap("Other time"); shot("ask-other") }
     @Test fun askWait() {
-        host.time = some
-        host.update { it.copy(timed = setOf(entry("Spotify").pkg), pauseSeconds = 15) }
+        host.use = used
+        host.update { it.copy(timed = setOf(entry("Spotify").pkg)) }
         start()
         compose.mainClock.autoAdvance = false
         compose.onNodeWithText("Spotify").performClick()
         compose.mainClock.advanceTimeBy(4_500); shot("ask-wait")
     }
     private fun pause(prompt: Prompt, wait: Int = 0, left: Int? = null) {
-        compose.setContent { PlainTheme(Prefs()) { PauseScreen(christmas, "Instagram", prompt, wait, some, 10, {}, {}, left) } }
+        compose.setContent { PlainTheme(Prefs()) { PauseScreen(christmas, "Instagram", prompt, wait, used, 10, {}, {}, left) } }
         compose.waitForIdle()
     }
     @Test fun timeUp() { pause(Prompt.TimeUp("ig")); shot("time-up") }
@@ -143,13 +144,23 @@ class ScreenshotTest {
     @Test fun gestures() { start(); settings(); tap("Gestures"); shot("gestures") }
     @Test fun action() { start(); settings(); tap("Gestures"); tap("Swipe up"); shot("action") }
     @Test fun access() { host.access = false; open("Permissions", "Accessibility access"); shot("access") }
-    @Test fun strictness() { host.update { it.copy(slowToLoosen = true, pauseSeconds = 5) }; open("Strictness"); shot("strictness") }
+    @Test fun slowDown() { host.withYouTube(); open("Slow down"); shot("slow-down-off"); tap("Wait before opening"); shot("slow-down") }
+    @Test fun sunday() {
+        host.history = twoWeeks(); host.sunday = true
+        start(christmas.copy(weekday = "Sunday", monthDay = "27 December")); shot("home-sunday")
+        compose.onNodeWithText("less than the week before", substring = true).performClick(); compose.waitForIdle(); shot("week")
+    }
+    @Test fun timeUpWaiting() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { PlainTheme(Prefs()) { PauseScreen(christmas, "Instagram", Prompt.TimeUp("ig"), 10, used, 10, {}, {}) } }
+        compose.mainClock.advanceTimeBy(5_000); shot("time-up-wait")
+    }
     @Test fun permissions() { open("Permissions"); shot("permissions") }
     @Test fun moreSettings() { start(); settings(); tap("More settings"); shot("more-settings") }
     private val minute = 60_000L
     private fun open(target: String, inside: String? = null) {
         start(); settings()
-        if (target !in listOf("Time limits", "Closed hours", "Today", "Strictness")) tap("More settings")
+        if (target !in listOf("Slow down", "Time a day", "Closed hours", "Today")) tap("More settings")
         compose.onNodeWithText(target).performScrollTo().performClick(); compose.waitForIdle()
         if (inside != null) tap(inside)
     }
@@ -167,13 +178,13 @@ class ScreenshotTest {
     @Test fun shortVideos() {
         host.withYouTube()
         host.update { it.copy(budgets = mapOf("com.google.android.youtube#short" to 10)) }
-        open("Time limits"); shot("limits-shorts")
+        open("Time a day"); shot("limits-shorts")
         tap("YouTube Shorts"); shot("limit-form-shorts")
     }
     @Test fun shortsAccess() { host.shorts = false; open("Permissions", "Short videos"); shot("shorts-access") }
     @Test fun limits() {
         host.update { it.copy(timed = setOf(entry("Instagram").pkg), budgets = mapOf(entry("Instagram").pkg to 30, entry("YouTube").pkg to 60)) }
-        open("Time limits"); shot("limits")
+        open("Time a day"); shot("limits")
         tap("Instagram"); shot("limit-form")
     }
     @Test fun today() {

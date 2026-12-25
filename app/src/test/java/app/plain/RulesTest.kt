@@ -19,8 +19,11 @@ import app.plain.core.judge
 import app.plain.core.looksLikeCode
 import app.plain.core.msToNext
 import app.plain.core.review
+import app.plain.core.offerAfter
 import app.plain.core.waitFor
+import app.plain.core.weekBack
 import app.plain.core.strictestWith
+import java.time.LocalDate
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,11 +46,11 @@ class RulesTest {
     }
 
     @Test fun strictStartsNowAndLooseStartsTomorrow() {
-        val p = Prefs(timed = setOf("ig"), budgets = mapOf("ig" to 30), pauseSeconds = 5, slowToLoosen = true)
-            .withRules(1_000) { it.toggledTimed("ig").withBudget("ig", 60).withBudget("yt", 15).copy(pauseSeconds = 15) }
+        val p = Prefs(timed = setOf("ig"), budgets = mapOf("ig" to 30), slowToLoosen = true)
+            .withRules(1_000) { it.toggledTimed("ig").withBudget("ig", 60).withBudget("yt", 15).copy(block = true) }
         assertEquals(setOf("ig"), p.timed)
         assertEquals(mapOf("ig" to 30, "yt" to 15), p.budgets)
-        assertEquals(15, p.pauseSeconds)
+        assertTrue(p.block)
         assertEquals(1_000 + day, p.wantedAt)
         assertEquals("settings show the choice", emptySet<String>(), p.chosen.timed)
         assertEquals(p, p.settled(day))
@@ -91,9 +94,9 @@ class RulesTest {
     }
 
     @Test fun extraTimeGetsSlower() {
-        assertEquals(5, waitFor(Prompt.Ask("x"), 5, 9))
-        assertEquals(listOf(10, 20, 30, 60, 60), listOf(0, 1, 2, 6, 40).map { waitFor(Prompt.TimeUp("x"), 0, it) })
-        assertEquals(15, waitFor(Prompt.LimitUp("x"), 0, 0))
+        assertEquals("asking for more never makes the first wait longer", 10, waitFor(Prompt.Ask("x"), 9))
+        assertEquals(listOf(10, 20, 30, 60, 60), listOf(0, 1, 2, 6, 40).map { waitFor(Prompt.TimeUp("x"), it) })
+        assertEquals(15, waitFor(Prompt.LimitUp("x"), 0))
     }
 
     // ---- Counting ----
@@ -164,6 +167,37 @@ class RulesTest {
         )) assertFalse(no, looksLikeCode(no))
     }
 
+    @Test fun theWeekIsComparedInFullDaysOnly() {
+        fun day(n: Int, ig: Long, wa: Long = 60) = Day(java.time.LocalDate.parse("2026-12-27").minusDays(n.toLong()).toString(),
+            mapOf("ig" to AppDay(ms = ig * minute, declined = 2), "wa" to AppDay(ms = wa * minute)))
+        val past = (14 downTo 8).map { day(it, 50) } + (7 downTo 1).map { day(it, 30, 60L + it % 2) }
+        // However long today has been, it does not count yet.
+        val week = weekBack(day(0, 500), past)!!
+        assertEquals(LocalDate.parse("2026-12-20"), week.from)
+        assertEquals(-140 * minute + 4 * minute, week.change)
+        assertEquals("small changes are not worth a line", listOf("ig" to -140 * minute), week.changes)
+        assertEquals(14, week.declined)
+        assertNull("a day that was not counted would look like progress", weekBack(day(0, 1), past - past[9]))
+        assertNull(weekBack(Day(), past))
+        assertEquals(week, review(day(0, 500), past).week)
+    }
+
+    @Test fun theOfferedTimeShrinksButNeverGrows() {
+        assertEquals(listOf(10, 25, 15, 15, 15, 5, 1), listOf(null, 55, 30, 20, 15, 5, 1).map(::offerAfter))
+        assertEquals(30, offerAfter(60))
+        for (last in 1..60) assertTrue(offerAfter(last) in 1..last)
+    }
+
+    @Test fun theUsualAppsArePickedUntilTheUserChooses() {
+        val installed = setOf("com.reddit.frontpage", "com.bank")
+        assertEquals(setOf("com.reddit.frontpage"), Prefs().slowed(installed))
+        assertTrue("nothing is limited by that", Prefs().rules.limited.isEmpty())
+        assertEquals("unticking the last one is an answer too", emptySet<String>(), Prefs().withPicked(emptySet()).slowed(installed))
+        val on = Prefs(timed = setOf("com.bank"), picked = setOf("x"))
+        assertEquals(setOf("com.bank"), on.slowed(installed))
+        assertEquals(setOf("x"), on.withPicked(setOf("com.bank", "y")).picked)
+    }
+
     // ---- Closed hours, waits and short videos ----
 
     private val night = Hours("n", apps = setOf("ig"))
@@ -210,7 +244,7 @@ class RulesTest {
     }
 
     @Test fun delayedSessionsEndAndCannotBeResetByGoingHome() {
-        val rules = Rules().withWait("ig", 10).withBreak("ig", 5)
+        val rules = Rules(timed = setOf("ig"), block = true)
         val limits = Limits(rules, at = LocalDateTime.parse("2026-12-25T10:00:00"))
         val t = SessionTracker()
         assertNull(t.opening("ig", 0, Limits(Rules())))
@@ -218,17 +252,17 @@ class RulesTest {
         t.startMs("ig", 0, 30_000)
         t.onForeground("ig", 0)
         assertEquals(30_000L, t.nextCheck(0, limits))
-        assertEquals(Prompt.Blocked("ig", 605), t.prompt(30_000, limits))
+        assertEquals(Prompt.Blocked("ig", 615), t.prompt(30_000, limits))
         t.onForeground("home", 31_000)
         t.start("other", 32_000, 1)
         val restored = SessionTracker(t.snapshot)
-        assertTrue(restored.opening("ig", 329_999, limits) is Prompt.Blocked)
-        assertEquals(Prompt.Ask("ig"), restored.opening("ig", 330_000, limits))
-        assertEquals(5, rules.strictestWith(Rules()).breaks["ig"])
+        assertTrue(restored.opening("ig", 929_999, limits) is Prompt.Blocked)
+        assertEquals(Prompt.Ask("ig"), restored.opening("ig", 930_000, limits))
+        assertTrue(rules.strictestWith(Rules()).block)
     }
 
     @Test fun strictDailyLimitWinsEvenInsideASession() {
-        val rules = Rules().withBudget("x", 5).withBreak("x", 15)
+        val rules = Rules(block = true).withBudget("x", 5)
         val t = SessionTracker()
         t.start("x", 0, 10)
         t.onForeground("x", 0)
@@ -246,7 +280,7 @@ class RulesTest {
         // No way around a limit on the whole app.
         assertEquals(Prompt.LimitUp(tube), t.prompt(0, Limits(Rules().withBudget(tube, 5)) { 5 * minute }))
         // Watching them for long does not make the app itself wait again.
-        val waits = Limits(Rules().withWait(tube, 10))
+        val waits = Limits(Rules(timed = setOf(tube)))
         t.start(tube, 0, 45)
         t.onForeground(short, 0)
         t.onForeground(tube, 30 * minute)

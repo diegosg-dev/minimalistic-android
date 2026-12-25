@@ -10,6 +10,7 @@
     <string name="clear">Borrar</string>
     <string name="search_web">Buscar «%1$s» en la web</string>
     <string name="work">trabajo</string>
+    <string name="twin">copia</string>
 
     <string name="add_home">Añadir a inicio</string>
     <string name="home_full">Inicio está lleno</string>
@@ -17,7 +18,6 @@
     <string name="rename">Cambiar nombre</string>
     <string name="hide">Ocultar</string>
     <string name="unhide">Mostrar</string>
-    <string name="ask_time">Preguntar cuánto tiempo</string>
     <string name="app_info">Info de la app</string>
     <string name="uninstall">Desinstalar</string>
     <string name="save">Guardar</string>
@@ -29,16 +29,10 @@
     <string name="not_now">Ahora no</string>
     <string name="time_is_up">Se acabó el tiempo</string>
     <string name="close_app">Cerrar %1$s</string>
-    <plurals name="minutes">
-        <item quantity="one">%1$d minuto</item>
-        <item quantity="many">%1$d minutos</item>
-        <item quantity="other">%1$d minutos</item>
-    </plurals>
 
     <string name="settings">Ajustes</string>
     <string name="off">No</string>
     <string name="status_bar">Barra de estado</string>
-    <string name="pause_first">Espera antes de abrir</string>
     <string name="hidden_apps">Apps ocultas</string>
     <string name="none_hidden">No hay nada oculto. Mantén pulsada una app de la lista para ocultarla.</string>
     <string name="default_home">Pantalla de inicio</string>
@@ -63,7 +57,6 @@
     <string name="bottom_center">Acceso central</string>
     <string name="change_shortcut">Cambiar acceso</string>
     <string name="none">Ninguna</string>
-    <string name="seconds_short">%1$d s</string>
     <string name="on">Activado</string>
     <string name="access_needed">Necesario para los límites de tiempo y bloquear la pantalla.</string>
     <string name="vibration">Vibración</string>
@@ -82,6 +75,7 @@
     <string name="act_none">Nada</string>
     <string name="act_search">Buscar apps</string>
     <string name="act_apps">Todas las apps</string>
+    <string name="act_google">Búsqueda de Google</string>
     <string name="act_app">Abrir una app</string>
     <string name="act_missing">App no encontrada</string>
     <string name="act_notifications">Notificaciones</string>
@@ -93,10 +87,6 @@
     <string name="act_calendar">Calendario</string>
     <string name="back">Atrás</string>
     <string name="wait_seconds">Espera %1$d</string>
-    <string name="min">min</string>
-    <string name="other">Otro</string>
-    <string name="more_time">Más tiempo</string>
-    <string name="more_time_in">Más tiempo en %1$d</string>
     <string name="spent_today">Hoy</string>
     <string name="spent_week">Últimos 7 días</string>
     <string name="about_body">Sin anuncios, sin cuentas y sin acceso a internet. Todo lo que Plain sabe se queda en este teléfono.</string>
@@ -116,11 +106,9 @@
         <item quantity="other">%1$d apps</item>
     </plurals>
 
-    <string name="limits">Límites de tiempo</string>
-    <string name="limits_note">Elige una app para que te pregunte cuánto tiempo antes de abrirse, o para darle unos minutos al día.</string>
+    <string name="limits_note">Dale a una app unos minutos al día. Plain te avisa cuando se acaban.</string>
     <string name="limits_off">Los límites están desactivados. Toca para arreglarlo</string>
     <string name="limits_off_hint">Hace falta el acceso de accesibilidad</string>
-    <string name="asks_how_long">Pregunta cuánto tiempo</string>
     <string name="a_day">%1$s al día</string>
     <string name="time_a_day">Tiempo al día</string>
     <string name="no_limit">Sin límite</string>
@@ -129,8 +117,6 @@
     <string name="whole_hours">%1$d h</string>
     <string name="left_short">%1$d min</string>
     <string name="limit_is_up">Es todo por hoy</string>
-    <string name="strictness">Firmeza</string>
-    <string name="pause_note">Plain hace una cuenta atrás antes de dejarte elegir el tiempo, para que nada se abra por costumbre.</string>
     <string name="slow_to_loosen">Aflojar despacio</string>
     <string name="slow_note">Los límites más estrictos empiezan ya. Los más flojos esperan un día, para que un mal momento no los deshaga.</string>
     <string name="loosens_at">Los límites más flojos empiezan: %1$s</string>
@@ -241,11 +227,6 @@
         <item quantity="many">Abierta %1$d veces</item>
         <item quantity="other">Abierta %1$d veces</item>
     </plurals>
-    <plurals name="how_long_left">
-        <item quantity="one">¿Cuánto tiempo? Queda %1$d minuto hoy</item>
-        <item quantity="many">¿Cuánto tiempo? Quedan %1$d minutos hoy</item>
-        <item quantity="other">¿Cuánto tiempo? Quedan %1$d minutos hoy</item>
-    </plurals>
     <plurals name="minutes_left">
         <item quantity="one">Queda %1$d minuto</item>
         <item quantity="many">Quedan %1$d minutos</item>
@@ -282,7 +263,6 @@
     <string name="next_morning">Vuelve a abrir al día siguiente.</string>
     <string name="closed_until">Cerrada hasta las %1$s</string>
     <string name="closed_always">Has elegido tenerla cerrada</string>
-    <string name="waits">Espera %1$d s</string>
     <string name="never">Nunca</string>
     <string name="never_opens">Siempre cerrada</string>
     <string name="has_closed_hours">Horas de cierre</string>
@@ -294,16 +274,51 @@
     <string name="why_shorts">Distingue YouTube Shorts y los Reels de Instagram del resto de la app, para que tengan sus propios límites.</string>
     <string name="shorts_body">Plain puede tratar YouTube Shorts y los Reels de Instagram como apps aparte, con sus propios límites. El resto de YouTube e Instagram sigue abierto.\n\nHace falta un segundo interruptor, «Plain: vídeos cortos». Android indica que puede ver tu pantalla. Plain solo lo usa en YouTube e Instagram, donde comprueba si está abierto el reproductor de vídeos cortos. No lee ni guarda textos, mensajes ni lo que ves. El tiempo que pasas ahí se cuenta, como en cualquier app.\n\nPlain no tiene acceso a internet, así que nada sale de este móvil. Una actualización de YouTube o Instagram puede hacer que esto deje de funcionar hasta que Plain también se actualice.</string>
     <string name="shorts_description">Detecta cuándo YouTube Shorts o los Reels de Instagram ocupan la pantalla, para que tengan sus propios límites. Solo actúa en esas dos apps, no lee textos y no envía nada: Plain no tiene acceso a internet.</string>
-    <string name="delay_open">Apertura con pausa</string>
-    <string name="delay_note">Tras la pausa, elige segundos o minutos. La sesión termina al agotarse el tiempo.</string>
-    <string name="block_after">Bloquear al agotar el tiempo</string>
-    <string name="break_length">Pausa tras cada sesión</string>
-    <string name="extension_note">Podrás añadir tiempo tras esperar al menos 10 segundos.</string>
-    <string name="daily_block_note">Al alcanzar el límite diario, la app se bloquea hasta mañana.</string>
     <string name="pip">Imagen en imagen</string>
     <string name="pip_note">Desactiva esta opción en Android para evitar que los vídeos sigan sobre la pantalla de inicio.</string>
     <string name="until_tomorrow">Cerrada hasta mañana</string>
     <string name="open_it">Abrir</string>
     <string name="stop_video">Parar los vídeos al acabarse el tiempo</string>
     <string name="stop_video_note">Pausa el vídeo flotante que sigue sobre la pantalla de inicio. Necesita acceso a las notificaciones.</string>
+    <string name="slow_down">Ir más despacio</string>
+    <string name="wait_first">Esperar antes de abrir</string>
+    <plurals name="wait_note">
+        <item quantity="one">%1$d segundo y luego eliges cuánto tiempo.</item>
+        <item quantity="many">%1$d segundos y luego eliges cuánto tiempo.</item>
+        <item quantity="other">%1$d segundos y luego eliges cuánto tiempo.</item>
+    </plurals>
+    <string name="add_app">Añadir otra app</string>
+    <string name="when_up">Al acabarse el tiempo</string>
+    <string name="keep_closed">Mantenerla cerrada %1$d minutos</string>
+    <string name="keep_closed_note">Tras un límite diario sigue cerrada hasta mañana.</string>
+    <plurals name="extra_note">
+        <item quantity="one">Si no, puedes pedir %1$d minuto más tras una espera.</item>
+        <item quantity="many">Si no, puedes pedir %1$d minutos más tras una espera.</item>
+        <item quantity="other">Si no, puedes pedir %1$d minutos más tras una espera.</item>
+    </plurals>
+    <plurals name="more_minutes">
+        <item quantity="one">%1$d minuto más</item>
+        <item quantity="many">%1$d minutos más</item>
+        <item quantity="other">%1$d minutos más</item>
+    </plurals>
+    <string name="other_time">Otro tiempo</string>
+    <plurals name="opened_today">
+        <item quantity="one">Abierta una vez hoy</item>
+        <item quantity="many">Abierta %1$d veces hoy</item>
+        <item quantity="other">Abierta %1$d veces hoy</item>
+    </plurals>
+    <string name="time_today">%1$s hoy</string>
+    <string name="week_less">%1$s menos que la semana anterior</string>
+    <string name="week_more">%1$s más que la semana anterior</string>
+    <string name="week_same">Más o menos como la semana anterior</string>
+    <string name="week_legend">En blanco estos siete días, en gris los siete anteriores.</string>
+    <string name="week_changes">Lo que más cambió</string>
+    <string name="time_less">%1$s menos</string>
+    <string name="time_more">%1$s más</string>
+    <string name="turned_back_short">Te echaste atrás</string>
+    <plurals name="times">
+        <item quantity="one">Una vez</item>
+        <item quantity="many">%1$d veces</item>
+        <item quantity="other">%1$d veces</item>
+    </plurals>
 </resources>

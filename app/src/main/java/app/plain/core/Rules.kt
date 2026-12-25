@@ -7,14 +7,12 @@ import kotlinx.serialization.Serializable
 @Immutable
 @Serializable
 data class Rules(
-    /** Package names that ask "How long?" before opening. */
+    /** Package names that wait a moment and then ask "How long?" before opening. */
     val timed: Set<String> = emptySet(),
     /** Minutes a day, by package name. */
     val budgets: Map<String, Int> = emptyMap(),
-    val pauseSeconds: Int = 0,
-    /** Minutes blocked after a session. A daily limit stays blocked until tomorrow. */
-    val breaks: Map<String, Int> = emptyMap(),
-    val waits: Map<String, Int> = emptyMap(),
+    /** Whether an app whose time is up stays shut: for [BREAK] minutes, or until tomorrow after a daily limit. */
+    val block: Boolean = false,
     val hours: List<Hours> = emptyList(),
     /** Loosening any of this waits a day. Tightening never does. */
     val slowToLoosen: Boolean = false,
@@ -23,36 +21,30 @@ data class Rules(
     fun withBudget(pkg: String, minutes: Int?): Rules =
         copy(budgets = if (minutes == null) budgets - pkg else budgets + (pkg to minutes))
 
-    fun withWait(pkg: String, seconds: Int): Rules =
-        copy(waits = if (seconds <= 0) waits - pkg else waits + (pkg to seconds))
-
-    fun withBreak(pkg: String, minutes: Int): Rules =
-        copy(breaks = if (minutes <= 0) breaks - pkg else breaks + (pkg to minutes))
-
     fun withHours(changed: Hours): Rules = copy(hours = hours.map { if (it.key == changed.key) changed else it })
 
-    /** The longer of the app's own wait and the one for every question. */
-    fun waitOf(pkg: String): Int = maxOf(pauseSeconds, waits[pkg] ?: 0)
-
     /** Everything any of these rules touches. */
-    val limited: Set<String> get() = timed + budgets.keys + waits.keys + hours.flatMap { it.apps }
+    val limited: Set<String> get() = timed + budgets.keys + hours.flatMap { it.apps }
 
     /** Fit to be shown and counted with, whatever a file said. A typo in one must not shut an app for years. */
     fun checked(): Rules = copy(
         budgets = budgets.mapValues { it.value.coerceIn(0, Hours.DAY) },
-        pauseSeconds = pauseSeconds.coerceIn(0, MAX_WAIT),
-        breaks = breaks.mapValues { it.value.coerceIn(0, MAX_BREAK) },
-        waits = waits.mapValues { it.value.coerceIn(0, MAX_WAIT) },
         hours = hours.map { it.checked() }.distinctBy { it.key },
     )
 
     fun toggledTimed(pkg: String): Rules = copy(timed = if (pkg in timed) timed - pkg else timed + pkg)
 
     companion object {
-        /** Seconds. */
-        const val MAX_WAIT = 60
-        /** Minutes. */
-        const val MAX_BREAK = 30
+        /** Seconds before an app can be opened. The same for all, so there is nothing to tune. */
+        const val WAIT = 10
+        /** Minutes an app stays shut after a session, with [block] on. */
+        const val BREAK = 15
+        /** What the wait offers before any time was chosen. */
+        const val SESSION = 10
+        /** A time this short is offered again as it is. */
+        const val SHORT = 15
+        /** Minutes that going past a limit gives. */
+        const val EXTRA = 5
     }
 }
 
@@ -60,10 +52,22 @@ data class Rules(
 fun Rules.strictestWith(wanted: Rules): Rules = Rules(
     timed = timed + wanted.timed,
     budgets = (budgets.keys + wanted.budgets.keys).associateWith { pkg -> listOfNotNull(budgets[pkg], wanted.budgets[pkg]).min() },
-    pauseSeconds = maxOf(pauseSeconds, wanted.pauseSeconds),
-    breaks = (breaks.keys + wanted.breaks.keys).associateWith { pkg -> maxOf(breaks[pkg] ?: 0, wanted.breaks[pkg] ?: 0) },
-    waits = (waits.keys + wanted.waits.keys).associateWith { pkg -> maxOf(waits[pkg] ?: 0, wanted.waits[pkg] ?: 0) },
+    block = block || wanted.block,
     // Hours that still close something the wanted ones do not stay beside them.
     hours = wanted.hours + hours.filterNot { old -> old.apps.isEmpty() || wanted.hours.any { it.covers(old) } },
     slowToLoosen = slowToLoosen || wanted.slowToLoosen,
+)
+
+/** The minutes to offer after [last] ones: about half of a long time, so that saying yes slowly comes to mean less. */
+fun offerAfter(last: Int?): Int = when {
+    last == null -> Rules.SESSION
+    last <= Rules.SHORT -> last
+    else -> maxOf(Rules.SHORT, last / 2 / 5 * 5)
+}
+
+/** Apps that are made to be hard to put down. Picked already when the wait is switched on, so that takes one tap. */
+val distracting = setOf(
+    "com.google.android.youtube", "com.instagram.android", "com.instagram.barcelona", "com.zhiliaoapp.musically", "com.ss.android.ugc.trill",
+    "com.facebook.katana", "com.facebook.lite", "com.reddit.frontpage", "com.twitter.android", "com.snapchat.android", "com.pinterest",
+    "tv.twitch.android.app", "com.tumblr", "com.ninegag.android.app", "xyz.blueskyweb.app",
 )

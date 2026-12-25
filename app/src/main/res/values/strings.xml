@@ -12,6 +12,7 @@
     <string name="clear">Clear</string>
     <string name="search_web">Search the web for “%1$s”</string>
     <string name="work">work</string>
+    <string name="twin">copy</string>
 
     <string name="add_home">Add to home</string>
     <string name="home_full">Home is full</string>
@@ -19,7 +20,6 @@
     <string name="rename">Rename</string>
     <string name="hide">Hide</string>
     <string name="unhide">Unhide</string>
-    <string name="ask_time">Ask how long</string>
     <string name="app_info">App info</string>
     <string name="uninstall">Uninstall</string>
     <string name="save">Save</string>
@@ -31,15 +31,10 @@
     <string name="not_now">Not now</string>
     <string name="time_is_up">Time’s up</string>
     <string name="close_app">Close %1$s</string>
-    <plurals name="minutes">
-        <item quantity="one">%1$d minute</item>
-        <item quantity="other">%1$d minutes</item>
-    </plurals>
 
     <string name="settings">Settings</string>
     <string name="off">Off</string>
     <string name="status_bar">Status bar</string>
-    <string name="pause_first">Wait before opening</string>
     <string name="hidden_apps">Hidden apps</string>
     <string name="none_hidden">Nothing hidden. Hold an app in the list to hide it.</string>
     <string name="default_home">Default home screen</string>
@@ -64,7 +59,6 @@
     <string name="bottom_center">Centre shortcut</string>
     <string name="change_shortcut">Change shortcut</string>
     <string name="none">None</string>
-    <string name="seconds_short">%1$d s</string>
     <string name="on">On</string>
     <string name="access_needed">Needed for time limits and locking the screen.</string>
     <string name="vibration">Vibration</string>
@@ -83,6 +77,7 @@
     <string name="act_none">Nothing</string>
     <string name="act_search">Search apps</string>
     <string name="act_apps">All apps</string>
+    <string name="act_google">Google Search</string>
     <string name="act_app">Open an app</string>
     <string name="act_missing">App not found</string>
     <string name="act_notifications">Notifications</string>
@@ -94,10 +89,6 @@
     <string name="act_calendar">Calendar</string>
     <string name="back">Back</string>
     <string name="wait_seconds">Wait %1$d</string>
-    <string name="min">min</string>
-    <string name="other">Other</string>
-    <string name="more_time">More time</string>
-    <string name="more_time_in">More time in %1$d</string>
     <string name="spent_today">Today</string>
     <string name="spent_week">Last 7 days</string>
     <string name="about_body">No ads, no accounts, no internet access. Everything Plain knows stays on this phone.</string>
@@ -114,11 +105,9 @@
         <item quantity="other">%1$d apps</item>
     </plurals>
 
-    <string name="limits">Time limits</string>
-    <string name="limits_note">Choose an app to be asked how long before it opens, or to give it a number of minutes a day.</string>
+    <string name="limits_note">Give an app a number of minutes a day. Plain tells you when they are used up.</string>
     <string name="limits_off">Time limits are off. Tap to fix</string>
     <string name="limits_off_hint">Accessibility access is needed</string>
-    <string name="asks_how_long">Asks how long</string>
     <string name="a_day">%1$s a day</string>
     <string name="time_a_day">Time a day</string>
     <string name="no_limit">No limit</string>
@@ -127,8 +116,6 @@
     <string name="whole_hours">%1$d h</string>
     <string name="left_short">%1$d min</string>
     <string name="limit_is_up">That’s all for today</string>
-    <string name="strictness">Strictness</string>
-    <string name="pause_note">Plain counts down before you can choose a time, so nothing opens out of habit.</string>
     <string name="slow_to_loosen">Slow to loosen</string>
     <string name="slow_note">Stricter limits start at once. Looser ones wait a day, so a weak moment can’t undo them.</string>
     <string name="loosens_at">Looser limits start %1$s</string>
@@ -238,10 +225,6 @@
         <item quantity="one">Opened once</item>
         <item quantity="other">Opened %1$d times</item>
     </plurals>
-    <plurals name="how_long_left">
-        <item quantity="one">How long? %1$d minute left today</item>
-        <item quantity="other">How long? %1$d minutes left today</item>
-    </plurals>
     <plurals name="minutes_left">
         <item quantity="one">%1$d minute left</item>
         <item quantity="other">%1$d minutes left</item>
@@ -275,7 +258,6 @@
     <string name="next_morning">Opens again the next day.</string>
     <string name="closed_until">Closed until %1$s</string>
     <string name="closed_always">You keep this closed</string>
-    <string name="waits">Waits %1$d s</string>
     <string name="never">Never</string>
     <string name="never_opens">Stays closed</string>
     <string name="has_closed_hours">Closed hours</string>
@@ -287,16 +269,46 @@
     <string name="why_shorts">Tells YouTube Shorts and Instagram Reels apart from the rest of the app, so they can have limits of their own.</string>
     <string name="shorts_body">Plain can treat YouTube Shorts and Instagram Reels as apps of their own, with their own limits. The rest of YouTube and Instagram stays open.\n\nThis needs a second switch, called “Plain: short videos”. Android describes it as able to see your screen. Plain has it act only in YouTube and Instagram, where it checks whether the short video player is open. It does not read or keep text, messages or what you watch. How long you spend there is counted, like for any app.\n\nPlain has no internet access, so nothing leaves this phone. An update of YouTube or Instagram can make this stop working until Plain is updated too.</string>
     <string name="shorts_description">Notices when YouTube Shorts or Instagram Reels fill the screen, so they can have their own time limits. Acts only in those two apps, reads no text, and sends nothing: Plain has no internet access.</string>
-    <string name="delay_open">Delayed opening</string>
-    <string name="delay_note">After the wait, choose seconds or minutes. The app closes when your time runs out.</string>
-    <string name="block_after">Block when time runs out</string>
-    <string name="break_length">Break after each session</string>
-    <string name="extension_note">Extra time unlocks after a wait of at least 10 seconds.</string>
-    <string name="daily_block_note">At the daily limit, the app stays closed until tomorrow.</string>
     <string name="pip">Picture-in-picture</string>
     <string name="pip_note">Turn this off in Android to keep videos from playing over Home.</string>
     <string name="until_tomorrow">Closed until tomorrow</string>
     <string name="open_it">Open</string>
     <string name="stop_video">Stop videos when time is up</string>
     <string name="stop_video_note">Pauses a floating video that keeps playing over Home. Needs notification access.</string>
+    <string name="slow_down">Slow down</string>
+    <string name="wait_first">Wait before opening</string>
+    <plurals name="wait_note">
+        <item quantity="one">%1$d second, then you choose how long.</item>
+        <item quantity="other">%1$d seconds, then you choose how long.</item>
+    </plurals>
+    <string name="add_app">Add another app</string>
+    <string name="when_up">When time is up</string>
+    <string name="keep_closed">Keep it closed for %1$d minutes</string>
+    <string name="keep_closed_note">After a daily limit it stays closed until tomorrow.</string>
+    <plurals name="extra_note">
+        <item quantity="one">Otherwise you can get %1$d more minute after a wait.</item>
+        <item quantity="other">Otherwise you can get %1$d more minutes after a wait.</item>
+    </plurals>
+    <plurals name="more_minutes">
+        <item quantity="one">%1$d more minute</item>
+        <item quantity="other">%1$d more minutes</item>
+    </plurals>
+    <string name="other_time">Other time</string>
+    <plurals name="opened_today">
+        <item quantity="one">Opened once today</item>
+        <item quantity="other">Opened %1$d times today</item>
+    </plurals>
+    <string name="time_today">%1$s today</string>
+    <string name="week_less">%1$s less than the week before</string>
+    <string name="week_more">%1$s more than the week before</string>
+    <string name="week_same">About the same as the week before</string>
+    <string name="week_legend">White is these seven days, grey the seven before.</string>
+    <string name="week_changes">Changed most</string>
+    <string name="time_less">%1$s less</string>
+    <string name="time_more">%1$s more</string>
+    <string name="turned_back_short">Turned back</string>
+    <plurals name="times">
+        <item quantity="one">Once</item>
+        <item quantity="other">%1$d times</item>
+    </plurals>
 </resources>

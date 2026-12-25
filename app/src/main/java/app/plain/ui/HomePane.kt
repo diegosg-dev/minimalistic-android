@@ -113,6 +113,8 @@ fun HomePane(
     actions: HomeActions,
     modifier: Modifier = Modifier,
     screenTime: Long? = null,
+    /** How the week went, right under the clock, on the one day it is shown. */
+    week: Notice? = null,
     /** Shown small beside an app, such as the minutes left of its session. */
     status: (AppItem) -> String? = { null },
     waiting: Set<String> = emptySet(),
@@ -139,7 +141,16 @@ fun HomePane(
                 )
             },
     ) {
-        val clock: @Composable () -> Unit = { Clock(info) { act.trigger(it) } }
+        val clock: @Composable () -> Unit = {
+            Clock(info) { act.trigger(it) }
+            if (week != null) Row(
+                Modifier.heightIn(min = 48.dp).quietClick(onClick = week.onClick).padding(horizontal = Grid.edge),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Label(week.text, Modifier.weight(1f, fill = false), size = Type.note, color = Ink.dim, maxLines = 2)
+                Chevron(Modifier.padding(start = 10.dp))
+            }
+        }
         val window = LocalWindowInfo.current.containerSize
         val wide = window.width > window.height
         val apps: @Composable (Modifier) -> Unit = { modifier ->
@@ -148,7 +159,7 @@ fun HomePane(
                 if (favourites.isEmpty()) {
                     Box(Modifier.fillMaxSize(), Alignment.Center) { EmptyHome(Modifier) { act.chooseApps() } }
                 } else {
-                    Box(Modifier.fillMaxSize(), if (wide) Alignment.Center else Alignment.BottomCenter) {
+                    Box(Modifier.fillMaxSize(), Alignment.Center) {
                         Favourites(favourites, min(Grid.row, height / favourites.size), act, status, waiting)
                     }
                 }
@@ -525,7 +536,7 @@ private fun BoxScope.Favourites(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Label(item.name, Modifier.weight(1f, fill = false), size = textSize)
-                        if (item.entry.work) Label(stringResource(R.string.work), Modifier.padding(start = 10.dp), size = 13.sp, color = Ink.dim)
+                        ProfileTag(item.entry, Modifier.padding(start = 10.dp))
                         item.inside?.let { inside ->
                             val count = pluralStringResource(R.plurals.apps, inside.size, inside.size)
                             Chevron(Modifier.padding(start = 12.dp).semantics { contentDescription = count })

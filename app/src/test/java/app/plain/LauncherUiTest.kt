@@ -79,7 +79,7 @@ class LauncherUiTest {
         back()
         compose.waitForIdle()
         compose.onNodeWithText("3:40").assertIsDisplayed()
-        swipe(Offset(0.8f, 0.5f), Offset(0.3f, 0.5f), 80)
+        swipe(Offset(0.3f, 0.5f), Offset(0.8f, 0.5f), 80)
         search.assertIsDisplayed()
         assertTrue("a swipe must never open an app: ${host.log}", host.log.isEmpty())
     }
@@ -313,7 +313,7 @@ class LauncherUiTest {
         compose.onNodeWithText("Home is full").assertIsDisplayed()
     }
 
-    private fun minutes(n: Int) = compose.onNodeWithContentDescription(if (n == 1) "1 minute" else "$n minutes")
+    private fun openFor(n: Int) = compose.onNodeWithText("Open for $n minutes")
 
     @Test fun timedAppAsksThenOpensWithOneTap() {
         host.update { it.copy(timed = setOf(entry("Spotify").pkg)) }
@@ -321,7 +321,7 @@ class LauncherUiTest {
         compose.onNodeWithText("Spotify").performClick()
         compose.waitForIdle()
         assertTrue(host.log.isEmpty())
-        minutes(10).performClick()
+        openFor(10).performClick()
         assertEquals(listOf("session p.spotify 600", "launch Spotify"), host.log)
         assertEquals(10, host.prefs.value.lastMinutes[entry("Spotify").pkg])
     }
@@ -331,25 +331,24 @@ class LauncherUiTest {
         start()
         compose.onNodeWithText("Spotify").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Last 7 days").assertDoesNotExist()
+        compose.onNodeWithText("today", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Not now").performClick()
         compose.waitForIdle()
-        host.time = app.plain.core.Spent(8 * 60_000L, 162 * 60_000L)
+        host.use = AppDay(opens = 3, ms = 8 * 60_000L)
         compose.onNodeWithText("Spotify").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("8 min").assertIsDisplayed()
-        compose.onNodeWithText("2 h 42 min").assertIsDisplayed()
+        compose.onNodeWithText("Opened 3 times today · 8 min").assertIsDisplayed()
     }
 
     @Test fun timeLimitIsASwitchInTheMenu() {
         start()
         compose.onNodeWithText("Health").performTouchInput { longClick() }
         compose.waitForIdle()
-        compose.onNodeWithText("Ask how long").performClick()
+        compose.onNodeWithText("Wait before opening").performClick()
         compose.waitForIdle()
         assertEquals(setOf(entry("Health").pkg), host.prefs.value.timed)
         compose.onNodeWithText("Rename").assertIsDisplayed()
-        compose.onNodeWithText("Ask how long").performClick()
+        compose.onNodeWithText("Wait before opening").performClick()
         compose.waitForIdle()
         assertTrue(host.prefs.value.timed.isEmpty())
     }
@@ -391,20 +390,20 @@ class LauncherUiTest {
         // The card itself never lets a tap or a swipe through.
         compose.onNodeWithText("Spotify").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("How long?").performTouchInput { click() }
+        compose.onNodeWithText("Not now").performTouchInput { click(Offset(width / 2f, -height * .1f)) }
         compose.waitForIdle()
-        compose.onNodeWithText("How long?").assertIsDisplayed()
+        compose.onNodeWithText("Not now").assertIsDisplayed()
         assertEquals(listOf("declined p.spotify"), host.log)
     }
 
-    @Test fun pauseHoldsTheAppBackEveryTime() {
-        host.update { it.copy(timed = setOf(entry("Spotify").pkg), pauseSeconds = 5) }
+    @Test fun theWaitHoldsTheAppBackEveryTime() {
+        host.update { it.copy(timed = setOf(entry("Spotify").pkg)) }
         start()
         compose.mainClock.autoAdvance = false
         repeat(2) {
             compose.onAllNodesWithText("Spotify")[0].performClick()
-            compose.mainClock.advanceTimeBy(1_500)
-            minutes(10).assertDoesNotExist()
+            compose.mainClock.advanceTimeBy(6_500)
+            openFor(10).assertDoesNotExist()
             compose.onNodeWithContentDescription("Wait 4").assertExists()
             if (it == 0) compose.onNodeWithText("Not now").performClick()
             // Asked again: the wait starts over.
@@ -412,7 +411,7 @@ class LauncherUiTest {
         }
         compose.mainClock.advanceTimeBy(5_000)
         assertEquals(listOf("declined p.spotify"), host.log)
-        minutes(10).performClick()
+        openFor(10).performClick()
         compose.mainClock.advanceTimeBy(100)
         assertEquals(listOf("session p.spotify 600", "launch Spotify"), host.log.drop(1))
     }
@@ -423,7 +422,7 @@ class LauncherUiTest {
         compose.onNodeWithText("Spotify").performClick()
         compose.waitForIdle()
         // A quarter turn is fifteen minutes; dragging back past the top stops at one.
-        compose.onNodeWithText("Other").performClick()
+        compose.onNodeWithText("Other time").performClick()
         compose.waitForIdle()
         val dial = compose.onNode(androidx.compose.ui.test.hasContentDescription("How long?"))
         dial.performTouchInput { click(Offset(width - 14.dp.toPx(), height / 2f)) }

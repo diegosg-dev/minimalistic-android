@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.SystemClock
@@ -22,6 +23,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import app.plain.core.Note
+import app.plain.core.Quiet
 import app.plain.core.Verdict
 import app.plain.core.delivering
 import app.plain.core.judge
@@ -49,6 +51,7 @@ class QuietService : NotificationListenerService() {
     private var scope: CoroutineScope? = null
     private var holding = false
     private var lastDeliverySound = -DELIVERY_SOUND_GAP_MS
+    private var lastSound = -SOUND_GAP_MS
 
     private val players = mutableMapOf<MediaController, MediaController.Callback>()
     private val playersChanged = MediaSessionManager.OnActiveSessionsChangedListener { watch(it.orEmpty()) }
@@ -125,7 +128,7 @@ class QuietService : NotificationListenerService() {
         val mine = snoozedNotifications.orEmpty().filter { it.key.hashCode() in model.held }
         model.held = mine.mapTo(HashSet()) { it.key.hashCode() }
         mine.forEach {
-            if (judge(note(it), model.prefs.value.quiet, now) == Verdict.Pass) snoozeNotification(it.key, RELEASE_MS)
+            if (verdict(it, model.prefs.value.quiet, now) == Verdict.Pass) snoozeNotification(it.key, RELEASE_MS)
         }
     }
 
@@ -135,7 +138,7 @@ class QuietService : NotificationListenerService() {
         if (!holding || sbn.packageName == packageName) return
         val quiet = model.prefs.value.quiet
         val now = LocalDateTime.now()
-        when (val verdict = judge(note(sbn), quiet, now)) {
+        when (val verdict = verdict(sbn, quiet, now)) {
             Verdict.Pass -> if (!sbn.isGroupSummary()) alert(sbn, ranking, quiet.on && delivering(quiet.times, now))
             Verdict.Drop -> attempt { cancelNotification(sbn.key) }
             is Verdict.Hold -> attempt {
@@ -146,6 +149,10 @@ class QuietService : NotificationListenerService() {
         // Updates of something already in the shade are not news.
         remember(sbn.key)
     }
+
+    /** The phone app and its like cannot be chosen in settings, so they never wait: not every maker marks a missed call as one. */
+    internal fun verdict(sbn: StatusBarNotification, quiet: Quiet, now: LocalDateTime): Verdict =
+        if (sbn.packageName in model.exempt) Verdict.Pass else judge(note(sbn), quiet, now)
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         seen.remove(sbn.key)
@@ -165,19 +172,25 @@ class QuietService : NotificationListenerService() {
         val update = sbn.key in seen
         if (update && sbn.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0) return
         if (sbn.isOngoing && update) return
+        if (sbn.notification.isMarkedSilent()) return
         val ranking = Ranking()
         if (!map.getRanking(sbn.key, ranking) || !ranking.matchesInterruptionFilter()) return
         val channel = ranking.channel ?: return
         if (channel.importance < android.app.NotificationManager.IMPORTANCE_DEFAULT) return
         // Calls keep ringing through Android itself.
         if (channel.audioAttributes?.usage == android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE) return
+        val audio = getSystemService(android.media.AudioManager::class.java)
+        // Like Android itself: nothing on top of a call, in the phone app or any other.
+        if (audio.mode != android.media.AudioManager.MODE_NORMAL) return
+        val time = SystemClock.elapsedRealtime()
         if (delivery) {
             // One sound for the whole delivery.
-            val time = SystemClock.elapsedRealtime()
             if (time - lastDeliverySound < DELIVERY_SOUND_GAP_MS) return
             lastDeliverySound = time
         }
-        val audio = getSystemService(android.media.AudioManager::class.java)
+        // Several at once, such as every message of a chat, are one sound.
+        if (time - lastSound < SOUND_GAP_MS) return
+        lastSound = time
         attempt {
             if (audio.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL) channel.sound?.let { uri ->
                 RingtoneManager.getRingtone(this, uri)?.apply {
@@ -186,12 +199,22 @@ class QuietService : NotificationListenerService() {
                 }
             }
             if (audio.ringerMode != android.media.AudioManager.RINGER_MODE_SILENT && channel.shouldVibrate()) {
-                getSystemService(Vibrator::class.java)?.vibrate(
+                buzz(
                     channel.vibrationPattern?.takeIf { it.isNotEmpty() }?.let { VibrationEffect.createWaveform(it, -1) }
                         ?: VibrationEffect.createWaveform(longArrayOf(0, 180, 120, 180), -1),
                 )
             }
         }
+    }
+
+    /** Says that this is for a notification: Android ignores others from the background, and the user sets their strength apart. */
+    @SuppressLint("MissingPermission")
+    private fun buzz(effect: VibrationEffect) {
+        val vibrator = getSystemService(Vibrator::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 33) vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_NOTIFICATION))
+        else @Suppress("DEPRECATION") vibrator.vibrate(
+            effect, android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION).build(),
+        )
     }
 
     /**
@@ -239,6 +262,14 @@ class QuietService : NotificationListenerService() {
         private const val RELEASE_MS = 500L
 
         private const val DELIVERY_SOUND_GAP_MS = 5 * 60_000L
+        private const val SOUND_GAP_MS = 1_000L
+
+        /** Android's own mark, not public yet, and the group that androidx puts silent notifications in. */
+        private const val FLAG_SILENT = 1 shl 17
+        private const val SILENT_GROUP = "silent"
+
+        internal fun Notification.isMarkedSilent() = flags and FLAG_SILENT != 0 ||
+            (group == SILENT_GROUP && groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY)
         private var current: QuietService? = null
 
         val isConnected: Boolean get() = current != null
@@ -283,13 +314,11 @@ class QuietService : NotificationListenerService() {
             add("location_sharing")
         }
 
-        /** The words Android 15 and later put in place of a hidden sign-in code. */
+        /** The words Android 15 and later put in place of a hidden sign-in code. Read each time, as they change with the language. */
+        private val redactedText: String? get() = redactedId.takeIf { it != 0 }?.let(Resources.getSystem()::getString)
+
         @get:SuppressLint("DiscouragedApi")
-        private val redactedText: String? by lazy {
-            val system = Resources.getSystem()
-            system.getIdentifier("redacted_notification_message", "string", "android")
-                .takeIf { it != 0 }?.let(system::getString)
-        }
+        private val redactedId: Int by lazy { Resources.getSystem().getIdentifier("redacted_notification_message", "string", "android") }
 
         private fun StatusBarNotification.isGroupSummary() = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
 
@@ -312,12 +341,12 @@ class QuietService : NotificationListenerService() {
                 urgent = !sbn.isClearable || n.category in urgentCategories || n.fullScreenIntent != null ||
                     // One that cannot be read passes; holding back something that matters would be worse.
                     n.extra { containsKey(Notification.EXTRA_MEDIA_SESSION) || getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) } != false ||
-                    sbn.packageName in systemSources,
+                    sbn.packageName in systemSources || "cellbroadcast" in sbn.packageName,
                 redacted = Build.VERSION.SDK_INT >= 35 && redactedText.let { it != null && it == text },
                 summary = sbn.isGroupSummary(),
             )
         }
 
-        private val systemSources = setOf("android", "com.android.systemui", "com.android.phone", "com.android.server.telecom", "com.android.cellbroadcastreceiver", "com.google.android.cellbroadcastreceiver", "com.android.cellbroadcastreceiver.module")
+        private val systemSources = setOf("android", "com.android.systemui", "com.android.phone", "com.android.server.telecom")
     }
 }

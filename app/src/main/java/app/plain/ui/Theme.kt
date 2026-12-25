@@ -14,6 +14,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -44,6 +45,10 @@ object Ink {
     /** Filled shapes that should stay behind the words. */
     val soft = Color(0xFF45454A)
     val panel = Color(0xFF111112)
+    /** The card that stands in the way of an app: lit a little from above. */
+    val card = Brush.verticalGradient(listOf(Color(0xFF1C1C1E), Color(0xFF121213)))
+    /** What a bar runs along, clear of the card behind it. */
+    val track = Color(0xFF2E2E31)
 }
 
 /** Margins shared by every screen. */

@@ -1,14 +1,21 @@
 package app.plain
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
-import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -19,8 +26,10 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.dp
 import app.plain.core.Act
 import app.plain.core.Action
 import app.plain.core.Prefs
@@ -131,6 +140,65 @@ class ConfigUiTest {
         assertEquals(listOf("launch Gmail"), host.log)
     }
 
+    @Test fun swipeLeftDoesNothingUntilItIsGivenSomething() {
+        start()
+        swipe(-.4f, 0f)
+        search.assertIsNotDisplayed()
+        assertTrue(host.log.isEmpty())
+        settings(); tap("Gestures"); tap("Swipe left"); tap("Google Search")
+        repeat(2) { compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle() }
+        swipe(-.4f, 0f)
+        assertEquals(listOf("google"), host.log)
+    }
+
+    @Test fun browsersAreOfferedByNameForAnyGesture() {
+        start()
+        settings(); tap("Gestures"); tap("Swipe up"); tap("Chrome")
+        assertEquals(Action(Act.App, entry("Chrome").id), host.prefs.value.action(Trigger.SwipeUp))
+        repeat(2) { compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle() }
+        swipe(0f, -.25f)
+        assertEquals(listOf("launch Chrome"), host.log)
+    }
+
+    @Test fun appsStandInTheMiddleOfTheSpaceBelowTheClock() {
+        host.update { Prefs(favourites = FakeHost.ids("Gmail", "Slack")) }
+        start()
+        val space = compose.onNodeWithContentDescription("Battery", substring = true).getBoundsInRoot().bottom to
+            compose.onNodeWithContentDescription("Phone").getBoundsInRoot().top
+        val middle = (compose.onNodeWithText("Gmail").getBoundsInRoot().top + compose.onNodeWithText("Slack").getBoundsInRoot().bottom) / 2
+        val off = middle - (space.first + space.second) / 2
+        assertTrue("off by $off", off > (-24).dp && off < 24.dp)
+    }
+
+    /** Two different homes must give the very same picture halfway from one page to the next, and back. */
+    @Test fun homeNeverShinesThroughBetweenPages() {
+        var run by mutableIntStateOf(0)
+        val other = christmas.copy(time = "12:59", battery = 5, monthDay = "1 May", weekday = "Monday")
+        compose.setContent { key(run) { LauncherRoot(host, 0, if (run == 0) christmas else other) } }
+        fun frames(): List<IntArray> {
+            compose.waitForIdle()
+            settings()
+            compose.mainClock.autoAdvance = false
+            val seen = listOf("Gestures" to true, "Back" to false).flatMap { (target, forward) ->
+                if (forward) compose.onNodeWithText(target).performClick() else compose.onNodeWithContentDescription(target).performClick()
+                val part = List(4) {
+                    compose.mainClock.advanceTimeBy(32)
+                    val image = compose.onRoot().captureToImage()
+                    IntArray(image.width * image.height).also { image.readPixels(it) }
+                }
+                compose.mainClock.advanceTimeBy(2_000)
+                part
+            }
+            compose.mainClock.autoAdvance = true
+            return seen
+        }
+        val first = frames()
+        run = 1
+        val second = frames()
+        first.zip(second).forEachIndexed { i, (a, b) -> assertTrue("home is visible in frame $i", a.contentEquals(b)) }
+        assertTrue("pages did move", !first[0].contentEquals(first[3]))
+    }
+
     @Test fun firstAppsAreChosenFromTheEmptyHome() {
         host.update { Prefs() }
         start()
@@ -177,7 +245,7 @@ class ConfigUiTest {
         settings()
         compose.onNodeWithText("Apps on home").assertIsDisplayed()
         compose.onNodeWithText("Gestures").assertIsDisplayed()
-        compose.onNodeWithText("Time limits").assertExists()
+        compose.onNodeWithText("Slow down").assertExists()
         tap("More settings")
         compose.onNodeWithText("Permissions").assertIsDisplayed()
         compose.onNodeWithText("Modes").assertDoesNotExist()
@@ -205,48 +273,90 @@ class ConfigUiTest {
         assertTrue(host.prefs.value.hours.isEmpty())
     }
 
-    @Test fun delayedOpeningAndBlockingAreOptIn() {
+    private fun row(name: String) = compose.onNode(hasText(name) and androidx.compose.ui.test.isToggleable())
+
+    private fun flip(name: String) { row(name).performScrollTo().performClick(); compose.waitForIdle() }
+
+    @Test fun oneSwitchSlowsDownTheUsualApps() {
         host.withYouTube()
-        openSetting("Time limits")
-        tap("YouTube Shorts")
-        assertTrue(host.prefs.value.waits.isEmpty())
-        tap("Delayed opening")
-        tap("20 s")
-        tap("Block when time runs out")
-        assertEquals(20, host.prefs.value.waits["com.google.android.youtube#short"])
-        assertEquals(15, host.prefs.value.breaks["com.google.android.youtube#short"])
-        tap("Picture-in-picture")
-        assertEquals("pip com.google.android.youtube", host.log.last())
+        openSetting("Slow down")
+        assertTrue("nothing by itself", host.prefs.value.rules.limited.isEmpty())
+        row("YouTube").assertIsOn()
+        compose.onNodeWithText("WhatsApp").assertDoesNotExist()
+        flip("Wait before opening")
+        assertEquals(setOf("com.google.android.youtube"), host.prefs.value.timed)
+        tap("Add another app")
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Reddit")); tap("Reddit")
+        compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle()
+        row("Reddit").assertIsOn()
+        flip("YouTube")
+        assertEquals(setOf(entry("Reddit").pkg), host.prefs.value.timed)
+        // Off and on again brings back the same apps.
+        flip("Wait before opening")
+        assertTrue(host.prefs.value.timed.isEmpty())
+        row("Reddit").assertIsOn(); row("YouTube").assertIsOff()
+        flip("Wait before opening")
+        assertEquals(setOf(entry("Reddit").pkg), host.prefs.value.timed)
+        flip("Reddit")
+        row("Wait before opening").assertIsOff(); row("Reddit").assertIsOff()
     }
 
-    @Test fun delayedOpeningRequiresAnExplicitSession() {
-        host.update { p -> p.withRules(0) { it.withWait(entry("Spotify").pkg, 5) } }
+    @Test fun appsAddedWhileItIsOffJoinTheOthers() {
+        host.withYouTube()
+        openSetting("Slow down")
+        tap("Add another app")
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Reddit")); tap("Reddit")
+        assertTrue(host.prefs.value.timed.isEmpty())
+        compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle()
+        flip("Wait before opening")
+        assertEquals(setOf("com.google.android.youtube", entry("Reddit").pkg), host.prefs.value.timed)
+    }
+
+    @Test fun withoutAnyOfTheUsualAppsTheSwitchAsksForSome() {
+        openSetting("Slow down")
+        flip("Wait before opening")
+        compose.onNodeWithText("Add another app").assertIsDisplayed()
+        compose.onNodeWithText("AliExpress").assertIsDisplayed()
+    }
+
+    @Test fun theWeekIsOnHomeOnSundaysAndInTodayAlways() {
+        host.history = twoWeeks()
         start()
-        compose.mainClock.autoAdvance = false
-        compose.onNodeWithText("Spotify").performClick()
-        compose.mainClock.advanceTimeBy(3_000)
-        compose.onNodeWithText("30 s").assertDoesNotExist()
-        compose.mainClock.advanceTimeBy(4_000)
-        compose.onNodeWithText("30 s").performClick()
-        compose.mainClock.advanceTimeBy(1_000)
-        assertEquals(listOf("session ${entry("Spotify").pkg} 30", "launch Spotify"), host.log)
+        val line = compose.onNodeWithText("less than the week before", substring = true)
+        line.assertDoesNotExist()
+        settings()
+        compose.onNodeWithText("Today").performScrollTo(); tap("Today")
+        line.assertIsDisplayed().performClick(); compose.waitForIdle()
+        compose.onNodeWithText("14 times").assertIsDisplayed()
+        compose.onNodeWithText("Instagram").assertExists()
+    }
+
+    @Test fun onSundayTheWeekStandsUnderTheClock() {
+        host.history = twoWeeks(); host.sunday = true
+        start()
+        val line = compose.onNodeWithText("less than the week before", substring = true)
+        val bounds = line.getBoundsInRoot()
+        assertTrue(bounds.top >= compose.onNodeWithContentDescription("Battery", substring = true).getBoundsInRoot().top)
+        assertTrue(bounds.bottom <= compose.onNodeWithText("Calendar").getBoundsInRoot().top)
+        line.performClick(); compose.waitForIdle()
+        compose.onNodeWithText("Changed most").assertExists()
+    }
+
+    @Test fun stayingClosedIsOneSwitchForAll() {
+        openSetting("Slow down")
+        flip("Keep it closed for 15 minutes")
+        assertTrue(host.prefs.value.block)
+        compose.onNodeWithText("Picture-in-picture").performScrollTo(); tap("Picture-in-picture")
+        assertEquals("pip", host.log.last())
     }
 
     @Test fun shortVideosAskForTheirOwnAccessOnlyWhenLimited() {
         host.shorts = false
         host.withYouTube()
-        openSetting("Time limits")
+        openSetting("Time a day")
         compose.onNodeWithText("Plain can treat", substring = true).assertDoesNotExist()
         tap("YouTube Shorts"); tap("Never")
         assertEquals(mapOf("com.google.android.youtube#short" to 0), host.prefs.value.budgets)
         compose.onNodeWithText("Plain can treat", substring = true).assertIsDisplayed()
-    }
-
-    @Test fun waitingTimeIsChosenDirectly() {
-        start()
-        settings()
-        compose.onNodeWithText("Strictness").performScrollTo(); tap("Strictness"); tap("15 s")
-        assertEquals(15, host.prefs.value.pauseSeconds)
-        assertTrue(host.log.isEmpty())
     }
 }

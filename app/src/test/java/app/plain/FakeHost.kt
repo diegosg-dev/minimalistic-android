@@ -69,6 +69,8 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun sessionLeft(pkg: String) = if (running && pkg in prefs.value.timed) 6 * 60_000L else null
     override fun declined(pkg: String) { log += "declined $pkg" }
     override fun review() = history
+    var sunday = false
+    override fun sundayLook() = if (sunday) history.week else null
     override fun clearUsage() { log += "clear" }
     override fun shortcuts(app: AppEntry) = offered
     override fun unpin(app: AppEntry) { log += "unpin ${app.label}" }
@@ -76,7 +78,7 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun openSystem(page: SystemPage) { log += "system $page" }
     override fun openBatterySettings() { log += "battery" }
     override fun isQuietAllowed() = quiet
-    override fun openPip(pkg: String) { log += "pip $pkg" }
+    override fun openPip() { log += "pip" }
     override fun openQuietAccess() { log += "quiet access" }
     override fun held() = heldItems
     override fun openHeld(item: Held) { log += "held ${item.title}" }
@@ -99,6 +101,8 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun openQuickSettings() { log += "quick settings" }
     override fun showRecents(): Boolean { log += "recents"; return access }
     override fun searchWeb(query: String) { log += "web $query" }
+    override fun openGoogle() { log += "google" }
+    override fun browsers() = setOf(entry("Chrome").pkg)
     override fun lockScreen(): Boolean { log += "lock"; return access }
     override fun isDefaultHome() = default
     override fun requestDefaultHome() { log += "role" }
@@ -113,3 +117,15 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
         val eight = Prefs(favourites = ids("Calendar", "WhatsApp", "Slack", "Uber", "Spotify", "Health", "Files", "Telegram"))
     }
 }
+
+/** Two full weeks that end the day before 27 December 2026, a Sunday. */
+fun twoWeeks() = app.plain.core.review(
+    Day("2026-12-27", mapOf("p.whatsapp" to AppDay(3, 10 * 60_000L))),
+    (12..26).map { d ->
+        val late = d >= 20
+        Day("2026-12-$d", mapOf(
+            "p.instagram" to AppDay(6, (if (late) 22L else 41L + d % 4) * 60_000, declined = if (late) 2 else 0),
+            "p.whatsapp" to AppDay(9, (38L + d * 7 % 23) * 60_000), "p.youtube" to AppDay(2, (if (late) 20L + d % 5 * 6 else 34L) * 60_000),
+        ))
+    },
+)

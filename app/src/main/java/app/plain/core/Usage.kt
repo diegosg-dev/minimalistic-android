@@ -2,6 +2,7 @@ package app.plain.core
 
 import androidx.compose.runtime.Immutable
 import java.time.LocalDate
+import kotlin.math.abs
 import kotlinx.serialization.Serializable
 
 /** What happened with one app on one day. */
@@ -111,6 +112,7 @@ data class Review(
     val total: AppDay,
     /** Average per recorded day in the week before, or null without enough history. */
     val before: Long?,
+    val week: WeekBack? = null,
 )
 
 fun review(today: Day, past: List<Day>): Review {
@@ -124,5 +126,40 @@ fun review(today: Day, past: List<Day>): Review {
         top = sums.toList().sortedByDescending { it.second.ms },
         total = sums.values.fold(AppDay(), AppDay::plus),
         before = if (earlier.size < 3) null else earlier.sumOf { it.ms } / earlier.size,
+        week = weekBack(today, past),
     )
 }
+
+/** The seven full days up to yesterday next to the seven before them, oldest first. Today is left out, as it is not over. */
+@Immutable
+data class WeekBack(
+    val from: LocalDate,
+    val days: List<Long>,
+    val before: List<Long>,
+    val declined: Int,
+    /** Milliseconds more or less than the week before, by app, the biggest change first. */
+    val changes: List<Pair<String, Long>>,
+) {
+    val ms: Long get() = days.sum()
+    val change: Long get() = ms - before.sum()
+}
+
+/** Null unless every one of the fourteen days was counted: half a week would only look like progress. */
+fun weekBack(today: Day, past: List<Day>): WeekBack? {
+    val date = runCatching { LocalDate.parse(today.date) }.getOrNull() ?: return null
+    val byDate = past.associateBy { it.date }
+    val all = (14L downTo 1L).map { byDate[date.minusDays(it).toString()] ?: return null }
+    val (before, week) = all.chunked(7)
+    fun List<Day>.of(pkg: String) = sumOf { it.apps[pkg]?.ms ?: 0 }
+    return WeekBack(
+        from = date.minusDays(7),
+        days = week.map { it.ms },
+        before = before.map { it.ms },
+        declined = week.sumOf { day -> day.apps.values.sumOf { it.declined } },
+        changes = all.flatMap { it.apps.keys }.distinct().map { it to week.of(it) - before.of(it) }
+            .filter { abs(it.second) >= WORTH_SAYING_MS }.sortedByDescending { abs(it.second) }.take(6),
+    )
+}
+
+/** Less than this is no change at all. */
+const val WORTH_SAYING_MS = 5 * 60_000L

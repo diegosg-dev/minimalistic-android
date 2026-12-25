@@ -255,7 +255,7 @@ private fun AppRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Label(app.name, Modifier.weight(1f), size = 19.sp, color = ink)
-        if (app.entry.work) Label(stringResource(R.string.work), size = 13.sp, color = Ink.dim)
+        ProfileTag(app.entry)
     }
 }
 

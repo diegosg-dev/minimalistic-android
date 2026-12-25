@@ -24,6 +24,8 @@ android {
         versionCode = providers.gradleProperty("plain.versionCode").get().toInt()
         versionName = providers.gradleProperty("plain.versionName").get()
         minSdk = 26
+        // 37 needs more than a new number: Android then silences the sounds QuietService plays, as it has no
+        // foreground service with while-in-use access. See "Background audio hardening" for Android 17.
         targetSdk = 36
     }
 

@@ -8,6 +8,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -104,6 +106,46 @@ fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
     )
 }
 
+/** How far everything behind a question goes out of focus. Phones before Android 12 only dim it. */
+val SOFT = 14.dp
+
+/** The card that asks before an app opens, or says that its time is up. In the middle, where the app would have been. */
+@Composable
+fun PromptFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    Column(
+        modifier.padding(horizontal = 8.dp).widthIn(max = 400.dp).fillMaxWidth().clip(RoundedCornerShape(34.dp)).background(Ink.card)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .animateContentSize(spring(Spring.DampingRatioNoBouncy, 500f))
+            .verticalScroll(scroll, enabled = scroll.maxValue > 0),
+        content = content,
+    )
+}
+
+/** Shows [content] in the middle of the screen, over whatever is there. A tap beside it is the same as leaving. */
+@Composable
+fun <T : Any> Question(value: T?, onDismiss: () -> Unit, content: @Composable (T) -> Unit) {
+    var last by remember { mutableStateOf(value) }
+    if (value != null) last = value
+    val dismiss by rememberUpdatedState { if (value != null) onDismiss() }
+    AnimatedVisibility(value != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
+        Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
+                .clickable(null, null, onClick = { dismiss() })
+                .clearAndSetSemantics { },
+        )
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(
+            value != null,
+            enter = fadeIn(tween(200)) + scaleIn(spring(Spring.DampingRatioNoBouncy, 400f), 0.94f),
+            exit = fadeOut(tween(130)) + scaleOut(tween(160), 0.97f),
+        ) {
+            PromptFrame(Modifier.cardMargins()) { last?.let { key(it) { content(it) } } }
+        }
+    }
+}
+
 /** A card over the dimmed page, within reach of the thumb. Keeps its last content while leaving. */
 @Composable
 fun <T : Any> Sheet(value: T?, onDismiss: () -> Unit, content: @Composable (T) -> Unit) {
@@ -171,7 +213,7 @@ fun AppMenu(
             Hairline(Modifier.padding(vertical = 6.dp))
         }
         if (home != null) MenuRow(home)
-        if (timed != null) SwitchRow(stringResource(R.string.ask_time), timed, edge = Grid.edge, height = 50.dp) { onTimed() }
+        if (timed != null) SwitchRow(stringResource(R.string.wait_first), timed, edge = Grid.edge, height = 50.dp) { onTimed() }
         choices.forEach { MenuRow(it) }
         Spacer(Modifier.height(6.dp))
         Hairline()

@@ -126,6 +126,7 @@ class CoreTest {
     @Test fun gesturesHaveDefaultsAndTheListIsNeverLost() {
         assertEquals(Act.Search, Prefs().action(Trigger.SwipeUp).act)
         assertEquals(Act.Apps, Prefs().action(Trigger.SwipeRight).act)
+        assertEquals(Act.None, Prefs().action(Trigger.SwipeLeft).act)
         assertTrue(Prefs().canReachList)
         val none = Prefs().withAction(Trigger.SwipeUp, Action()).withAction(Trigger.SwipeLeft, Action()).withAction(Trigger.SwipeRight, Action())
         assertFalse(none.canReachList)

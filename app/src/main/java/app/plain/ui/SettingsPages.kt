@@ -52,13 +52,12 @@ fun SettingsPage(
     SwitchRow(stringResource(R.string.vibration), prefs.haptics) { on -> update { it.copy(haptics = on) } }
 
     Section(stringResource(R.string.section_time))
-    val limited = (prefs.chosen.timed + prefs.chosen.budgets.keys + prefs.chosen.waits.keys).size
     if (prefs.chosen.limited.isNotEmpty() && !accessEnabled) NavRow(stringResource(R.string.limits_off), note = stringResource(R.string.limits_off_hint)) { open(SettingsTarget.Access) }
-    NavRow(stringResource(R.string.limits), countOrNone(limited)) { open(SettingsTarget.Limits) }
+    val slowed = prefs.chosen.timed.size
+    NavRow(stringResource(R.string.slow_down), if (slowed == 0) stringResource(R.string.off) else countOrNone(slowed)) { open(SettingsTarget.Slow) }
+    NavRow(stringResource(R.string.time_a_day), countOrNone(prefs.chosen.budgets.size)) { open(SettingsTarget.Limits) }
     NavRow(stringResource(R.string.closed_hours), prefs.chosen.hours.size.let { if (it == 0) stringResource(R.string.off) else it.toString() }) { open(SettingsTarget.Hours) }
     NavRow(stringResource(R.string.today)) { open(SettingsTarget.Today) }
-    val strict = prefs.chosen.slowToLoosen || prefs.chosen.pauseSeconds > 0
-    NavRow(stringResource(R.string.strictness), stringResource(if (strict) R.string.on else R.string.off)) { open(SettingsTarget.Strictness) }
 
     Hairline(Modifier.padding(horizontal = Grid.edge, vertical = 10.dp))
     NavRow(stringResource(R.string.more_settings)) { open(SettingsTarget.More) }
@@ -91,7 +90,7 @@ fun MoreSettingsPage(
     NavRow(stringResource(R.string.about), BuildConfig.VERSION_NAME) { open(SettingsTarget.About) }
 }
 
-enum class SettingsTarget { Gestures, HomeApps, Limits, Hours, More, Today, Strictness, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
+enum class SettingsTarget { Gestures, HomeApps, Slow, SlowApps, Limits, Hours, More, Today, Week, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
 
 @Composable
 private fun countOrNone(n: Int) =
@@ -135,6 +134,7 @@ fun actionName(action: Action, appName: (String) -> String?): String = when (act
     Act.Inbox -> stringResource(R.string.held_now)
     Act.Today -> stringResource(R.string.today)
     Act.Battery -> stringResource(R.string.sys_battery)
+    Act.Google -> stringResource(R.string.act_google)
 }
 
 @Composable
@@ -158,15 +158,25 @@ fun GesturesPage(prefs: Prefs, catalog: Catalog, update: Update, onPick: (Trigge
     }
 
 @Composable
-fun ActionPage(trigger: Trigger, prefs: Prefs, catalog: Catalog, onSet: (Action) -> Unit, onPickApp: () -> Unit, onBack: () -> Unit) =
+fun ActionPage(
+    trigger: Trigger, prefs: Prefs, catalog: Catalog, browsers: Set<String>,
+    onSet: (Action) -> Unit, onPickApp: () -> Unit, onBack: () -> Unit,
+) =
     ScrollPage(triggerName(trigger), onBack) {
         val now = prefs.action(trigger)
-        (Act.entries.filter { it != Act.Lock || PlainService.canLock } - Act.None + Act.None).forEach { act ->
+        // Everything that searches comes first, browsers by their own names.
+        val direct = catalog.apps.filter { it.entry.run { pkg in browsers && shortcut == null && !work && !twin } }
+        val first = listOf(Act.Search, Act.Apps, Act.Google, Act.App)
+        (first + (Act.entries.filter { it != Act.Lock || PlainService.canLock } - first.toSet() - Act.None) + Act.None).forEach { act ->
             when (act) {
-                Act.App -> PickRow(
-                    stringResource(R.string.act_app), now.act == Act.App,
-                    detail = if (now.act == Act.App) actionName(now, catalog::nameOf) else null, onClick = onPickApp,
-                )
+                Act.App -> {
+                    direct.forEach { app -> PickRow(app.name, now == Action(Act.App, app.id)) { onSet(Action(Act.App, app.id)) } }
+                    val other = now.act == Act.App && direct.none { it.id == now.app }
+                    PickRow(
+                        stringResource(R.string.act_app), other,
+                        detail = if (other) actionName(now, catalog::nameOf) else null, onClick = onPickApp,
+                    )
+                }
                 else -> PickRow(actionName(Action(act), catalog::nameOf), now.act == act) { onSet(Action(act)) }
             }
         }

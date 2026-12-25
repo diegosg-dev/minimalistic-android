@@ -21,8 +21,18 @@ class ModelTest {
         val p = model.prefs.value
         assertEquals(listOf("com.a/A@0", "com.b/B@0"), p.favourites)
         assertEquals(setOf("com.b"), p.rules.timed)
-        assertEquals(5, p.rules.pauseSeconds)
         assertTrue(p.budgets.isEmpty() && !p.quiet.on)
+    }
+
+    /** Before there was one wait for all, each app had its own, and its own break. */
+    @Test fun waitsAndBreaksOfSingleAppsCarryOver() {
+        val old = """{"timed":["a"],"waits":{"b":20,"a":5},"breaks":{"b":30},"pauseSeconds":15,"wantedAt":9999999999999,"slowToLoosen":true,
+            "wanted":{"timed":[],"waits":{"b":5},"breaks":{},"pauseSeconds":0}}"""
+        val p = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(app.plain.data.PrefsFormat, old)
+        assertEquals(setOf("a", "b"), p.rules.timed)
+        assertTrue(p.rules.block)
+        assertEquals(setOf("b"), p.chosen.timed)
+        assertFalse(p.chosen.block)
     }
 
     @Test fun aBackupBringsEverythingBack() {
@@ -52,7 +62,7 @@ class ModelTest {
     @Test fun aDamagedBackupIsPutRight() {
         val text = """{"favourites":["a","a"],"folders":[{"key":"f","name":"A","apps":["x","x"]},{"key":"f","name":"B"}],
             "hours":[{"key":"h","days":[0,1,9],"start":-5,"end":99999},{"key":"h"}],
-            "quiet":{"times":[1200,-60,480,480]},"pauseSeconds":99999,"waits":{"a":99999},"breaks":{"a":99999},"budgets":{"a":-3}}"""
+            "quiet":{"times":[1200,-60,480,480]},"waits":[1],"breaks":{"a":"x"},"budgets":{"a":-3}}"""
         assertTrue(model.import(text))
         val p = model.prefs.value
         assertEquals(listOf("a"), p.favourites)
@@ -61,7 +71,7 @@ class ModelTest {
         assertEquals(setOf(1), hours.days)
         assertTrue(hours.start in 0 until 1440 && hours.end in 0 until 1440)
         assertEquals(listOf(480, 1200, 1380), p.quiet.times)
-        assertTrue(p.pauseSeconds <= 60 && p.waits.getValue("a") <= 60 && p.breaks.getValue("a") <= 30)
+        assertFalse(p.block)
         assertTrue(p.budgets.values.all { it >= 0 })
     }
 
