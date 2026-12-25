@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,39 +41,88 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.plain.R
 import app.plain.core.Act
 import app.plain.core.Action
+import app.plain.core.ActiveMode
+import app.plain.core.AppDay
 import app.plain.core.AppEntry
 import app.plain.core.AppItem
+import app.plain.core.Arrival
 import app.plain.core.Catalog
+import app.plain.core.Mode
 import app.plain.core.Prefs
+import app.plain.core.Prompt
+import app.plain.core.Quiet
+import app.plain.core.Review
+import app.plain.core.Rules
+import app.plain.core.Spent
 import app.plain.core.Trigger
+import app.plain.core.isFixed
+import app.plain.core.waitFor
+import app.plain.service.Held
+import app.plain.service.PlainService
 import kotlinx.coroutines.flow.StateFlow
 
 /** Everything the screens need from Android, so they can be tested without a device. */
 interface LauncherHost {
     val prefs: StateFlow<Prefs>
     val catalog: StateFlow<Catalog>
+    val mode: StateFlow<ActiveMode?>
+    /** Packages with something new in the notification shade. */
+    val waiting: StateFlow<Set<String>>
+    /** Packages that no limit may touch. */
+    val exempt: Set<String>
 
     fun update(transform: (Prefs) -> Prefs)
+    fun changeRules(change: (Rules) -> Rules)
     fun launch(app: AppEntry)
-    fun startSession(pkg: String, minutes: Int)
-    fun sessionRunning(pkg: String): Boolean
+
+    /** What stands in the way of opening [pkg] right now. */
+    fun promptBefore(pkg: String): Prompt?
+    fun useToday(pkg: String): AppDay
+    fun spent(pkg: String): Spent?
+    fun sessionLeft(pkg: String): Long?
+    fun startSession(pkg: String, minutes: Int, extra: Boolean = false)
+    fun declined(pkg: String)
+    fun startMode(id: String, until: Long?): Boolean
+    fun endMode(): Boolean
+    fun review(): Review
+    fun clearUsage()
+
+    fun shortcuts(app: AppEntry): List<AppEntry>
+    fun unpin(app: AppEntry)
     fun showInfo(app: AppEntry)
     fun uninstall(app: AppEntry)
     fun openClock()
     fun openCalendar()
     fun openPhone()
     fun openCamera()
+    fun toggleTorch()
     fun openNotifications()
     fun openQuickSettings()
     fun showRecents(): Boolean
     fun searchWeb(query: String)
     fun lockScreen(): Boolean
+    fun openSystem(page: SystemPage)
+    fun openBatterySettings()
+
     fun isDefaultHome(): Boolean
     fun requestDefaultHome()
     fun openHomeSettings()
     fun isAccessEnabled(): Boolean
     fun openAccessSettings()
+    fun isQuietAllowed(): Boolean
+    fun openQuietAccess()
+    fun held(): List<Held>
+    fun openHeld(item: Held)
+    fun dotsChanged()
+    /** Android's Advanced Protection can switch accessibility access off for apps like this one. */
+    fun isProtected(): Boolean
     fun showOwnInfo()
+
+    /** Both report back with a message once the user has picked a file. */
+    fun saveBackup(done: (Boolean) -> Unit)
+    fun restoreBackup(done: (Boolean) -> Unit)
+    fun report(): String
+    fun shareReport()
 }
 
 /** What is stacked on top of home and the app list. [depth] decides which way pages slide. */
@@ -81,14 +131,25 @@ private sealed interface Layer {
     sealed interface Panel : Layer
 
     data object Home : Page { override val depth = 0 }
-    data class Ask(val app: AppItem) : Page { override val depth = 1 }
     data object Settings : Page { override val depth = 1 }
-    data class Sub(val target: SettingsTarget) : Page { override val depth = 2 }
+    data class Sub(val target: SettingsTarget) : Page { override val depth = if (target == SettingsTarget.QuietApps || target == SettingsTarget.Inbox) 3 else 2 }
     data class ActionFor(val trigger: Trigger) : Page { override val depth = 3 }
+    data class ModeEdit(val id: String) : Page { override val depth = 3 }
     data class PickApp(val trigger: Trigger) : Page { override val depth = 4 }
+    data class ModeApps(val id: String, val field: ModeField) : Page { override val depth = 4 }
     data object Access : Page { override val depth = 5 }
-    data class Menu(val app: AppItem) : Panel
+    data object QuietAccess : Page { override val depth = 5 }
+    /** Not a data class: asking again is always a new prompt, with a new wait. */
+    class Ask(val app: AppItem, val prompt: Prompt, val use: AppDay) : Panel
+    data class Menu(val app: AppItem, val shortcuts: List<AppEntry>) : Panel
     data class Rename(val app: AppItem) : Panel
+    data class LimitsOf(val app: AppItem) : Panel
+    data object Modes : Panel
+    data class ModeName(val id: String) : Panel
+    data class ModeTime(val id: String, val field: ModeField) : Panel
+    data class Delivery(val index: Int) : Panel
+    data class ArrivalOf(val app: AppItem) : Panel
+    data class HeldItem(val item: Held) : Panel
 }
 
 @Composable
@@ -96,25 +157,39 @@ fun LauncherRoot(
     host: LauncherHost,
     homePresses: Int,
     info: HomeInfo = rememberHomeInfo(),
-    frozenSnow: Long? = null,
 ) {
     val prefs by host.prefs.collectAsStateWithLifecycle()
     val catalog by host.catalog.collectAsStateWithLifecycle()
+    val mode by host.mode.collectAsStateWithLifecycle()
+    val waiting by host.waiting.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val panes = remember { PaneState(scope) }
     val layers = remember { mutableStateListOf<Layer>() }
     var isDefaultHome by remember { mutableStateOf(host.isDefaultHome()) }
     var accessEnabled by remember { mutableStateOf(host.isAccessEnabled()) }
+    var quietAllowed by remember { mutableStateOf(host.isQuietAllowed()) }
+    /** What the user wanted when they were sent to allow notification access. */
+    var afterQuiet by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var backupMessage by remember { mutableStateOf<Int?>(null) }
+    /** Goes up whenever something outside the flows may have changed. */
+    var visits by remember { mutableIntStateOf(0) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        visits++
         isDefaultHome = host.isDefaultHome()
         accessEnabled = host.isAccessEnabled()
+        quietAllowed = host.isQuietAllowed()
         if (accessEnabled) layers.remove(Layer.Access)
+        if (quietAllowed) {
+            layers.remove(Layer.QuietAccess)
+            afterQuiet?.invoke()
+            afterQuiet = null
+        }
     }
     // Reset while out of sight, so coming back is always instantly home.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         panes.snapHome()
-        layers.removeAll { it is Layer.Panel || it is Layer.Ask }
+        layers.removeAll { it is Layer.Panel }
     }
     LaunchedEffect(homePresses) {
         if (homePresses > 0) {
@@ -124,17 +199,42 @@ fun LauncherRoot(
     }
     BackHandler(enabled = layers.isEmpty()) { panes.animateTo(false) }
 
-    fun back() { layers.removeLastOrNull() }
+    fun back() {
+        val left = layers.removeLastOrNull()
+        if (left == Layer.QuietAccess) afterQuiet = null
+        if (left is Layer.Ask && left.prompt !is Prompt.TimeUp) host.declined(left.app.entry.pkg)
+    }
 
     fun open(app: AppItem) {
-        val pkg = app.entry.pkg
-        if (pkg in prefs.timed && !host.sessionRunning(pkg)) layers.add(Layer.Ask(app)) else host.launch(app.entry)
+        val prompt = host.promptBefore(app.entry.pkg)
+        if (prompt == null) host.launch(app.entry) else layers.add(Layer.Ask(app, prompt, host.useToday(app.entry.pkg)))
     }
 
     fun needAccess() {
         accessEnabled = host.isAccessEnabled()
         if (!accessEnabled && Layer.Access !in layers) layers.add(Layer.Access)
     }
+
+    /** Runs [then] at once if Plain may see notifications, otherwise after the user has allowed it. */
+    fun withQuiet(then: () -> Unit) {
+        quietAllowed = host.isQuietAllowed()
+        if (quietAllowed) return then()
+        afterQuiet = then
+        if (Layer.QuietAccess !in layers) layers.add(Layer.QuietAccess)
+    }
+
+    fun go(target: SettingsTarget) {
+        when (target) {
+            SettingsTarget.DefaultHome -> host.openHomeSettings()
+            SettingsTarget.Access -> if (accessEnabled) host.openAccessSettings() else needAccess()
+            else -> {
+                backupMessage = null
+                layers.add(Layer.Sub(target))
+            }
+        }
+    }
+
+    fun options(app: AppItem) { layers.add(Layer.Menu(app, host.shortcuts(app.entry))) }
 
     fun perform(trigger: Trigger) {
         val action = prefs.action(trigger)
@@ -146,46 +246,71 @@ fun LauncherRoot(
             Act.App -> catalog.find(action.app)?.let(::open) ?: layers.add(Layer.PickApp(trigger)).let { }
             Act.Notifications -> host.openNotifications()
             Act.QuickSettings -> host.openQuickSettings()
-            Act.Lock -> if (!host.lockScreen()) needAccess()
+            Act.Lock -> if (!host.lockScreen() && PlainService.canLock) needAccess()
             Act.Recents -> if (!host.showRecents()) needAccess()
             Act.Settings -> layers.add(Layer.Settings).let { }
             Act.Clock -> host.openClock()
             Act.Calendar -> host.openCalendar()
             Act.Phone -> host.openPhone()
             Act.Camera -> host.openCamera()
+            Act.Torch -> host.toggleTorch()
+            Act.Modes -> layers.add(Layer.Modes).let { }
+            Act.Inbox -> withQuiet { go(SettingsTarget.Inbox) }
+            Act.Today -> go(SettingsTarget.Today)
         }
     }
 
-    fun toggleTimed(app: AppItem) {
-        val adding = app.entry.pkg !in prefs.timed
-        host.update { it.toggledTimed(app.entry.pkg) }
-        // The launcher can ask by itself, but only the service can tell when time is up.
-        if (adding) needAccess()
+    /** The launcher can ask by itself, but only the service can tell when time is up. */
+    val changeLimits: ChangeRules = { change ->
+        val before = host.prefs.value.chosen
+        host.changeRules(change)
+        val after = host.prefs.value.chosen
+        if (!(before.timed + before.budgets.keys).containsAll(after.timed + after.budgets.keys)) needAccess()
     }
+
+    fun changeMode(id: String, change: (Mode) -> Mode) = host.changeRules { rules -> rules.mode(id)?.let { rules.withMode(change(it)) } ?: rules }
+
+    fun changeQuiet(change: (Quiet) -> Quiet) = host.update { it.copy(quiet = change(it.quiet)) }
 
     fun setAction(trigger: Trigger, action: Action) {
         host.update { it.withAction(trigger, action) }
         layers.removeAll { it is Layer.PickApp || it is Layer.ActionFor }
     }
 
+    val fixed = mode?.isFixed(prefs.rules) == true
+    val keepStrict = { host.update { it.withoutWanted() } }
     val homeActions = HomeActions(
         launch = ::open,
-        options = { layers.add(Layer.Menu(it)) },
-        reorder = { order -> host.update { it.reordered(order) } },
+        options = ::options,
+        reorder = { order ->
+            val own = mode?.mode?.takeIf { it.home.isNotEmpty() }
+            if (own == null) host.update { it.reordered(order) }
+            else changeMode(own.id) { m -> m.copy(home = order + m.home.filterNot(order::contains)) }
+        },
         trigger = ::perform,
         settings = { layers.add(Layer.Settings) },
         chooseApps = { layers.add(Layer.Sub(SettingsTarget.HomeApps)) },
         openList = { panes.openWith(keyboard = false) },
-        makeDefault = host::requestDefaultHome,
+        mode = { layers.add(Layer.Modes) },
     )
+    val limitsOff = !accessEnabled && (prefs.timed.isNotEmpty() || prefs.budgets.isNotEmpty() || prefs.modes.any { it.limits })
+    val notice = when {
+        !isDefaultHome -> Notice(stringResource(R.string.make_default), host::requestDefaultHome)
+        limitsOff -> Notice(stringResource(R.string.limits_off), ::needAccess)
+        else -> null
+    }
 
     PlainTheme(prefs) {
         // TalkBack must not wander into what is underneath an open page or menu.
         val underneath = if (layers.isEmpty()) Modifier else Modifier.clearAndSetSemantics { }
         Box(Modifier.fillMaxSize().background(Ink.back)) {
+            // Minutes left only need to be right to the minute, so the clock's own tick is enough.
+            val left = remember(info.time, visits, catalog.favourites) {
+                catalog.favourites.mapNotNull { app -> host.sessionLeft(app.entry.pkg)?.let { app.entry.pkg to it } }.toMap()
+            }
+            val leftText = left.mapValues { stringResource(R.string.left_short, ((it.value + 59_999) / 60_000).toInt()) }
             HomePane(
-                info, prefs, catalog.favourites, catalog::nameOf, isDefaultHome,
-                covered = { layers.any { it is Layer.Page } },
+                info, prefs, catalog.favourites, catalog::nameOf, notice,
                 panes, homeActions,
                 Modifier.pane({ panes.progress < 1f }) {
                     val p = panes.progress
@@ -193,15 +318,18 @@ fun LauncherRoot(
                     scaleX = 1f - 0.06f * p
                     scaleY = scaleX
                 }.then(underneath),
-                frozenSnow,
+                mode = mode?.let { modeUntil(it) },
+                status = { leftText[it.entry.pkg] },
+                waiting = if (prefs.dots) waiting else emptySet(),
             )
             DrawerPane(
-                catalog, prefs.letterIndex,
-                panes,
+                catalog,
+                panes, covered = layers.isNotEmpty(),
                 onLaunch = ::open,
-                onOptions = { layers.add(Layer.Menu(it)) },
+                onOptions = ::options,
                 onSettings = { layers.add(Layer.Settings) },
                 onSearchWeb = host::searchWeb,
+                onSystem = host::openSystem,
                 Modifier.pane({ panes.progress > 0f }) {
                     // A solid sheet that follows the finger in from the side it was pulled from.
                     val away = 1f - panes.progress
@@ -230,28 +358,61 @@ fun LauncherRoot(
                 when (shown) {
                     Layer.Home -> Unit
                     Layer.Settings -> SettingsPage(
-                        prefs, catalog, isDefaultHome, accessEnabled, host::update,
-                        open = { target ->
-                            when (target) {
-                                SettingsTarget.DefaultHome -> host.openHomeSettings()
-                                SettingsTarget.Access -> if (accessEnabled) host.openAccessSettings() else needAccess()
-                                else -> layers.add(Layer.Sub(target))
-                            }
-                        },
-                        onBack = ::back,
+                        prefs, catalog, accessEnabled, mode, quietAllowed, host::update,
+                        open = ::go, onBack = ::back,
                     )
                     is Layer.Sub -> when (shown.target) {
-                        SettingsTarget.Look -> LookPage(prefs, catalog, info, host::update, ::back, frozenSnow)
                         SettingsTarget.Gestures -> GesturesPage(prefs, catalog, { layers.add(Layer.ActionFor(it)) }, ::back)
                         SettingsTarget.HomeApps -> HomeAppsPage(
-                            catalog,
+                            prefs, catalog,
                             { app -> host.update { if (app.id in it.favourites) it.withoutFavourite(app.id) else it.withFavourite(app.id) } },
                             ::back,
                         )
-                        SettingsTarget.Timed -> TimedPage(catalog.all, prefs.timed, ::toggleTimed, ::back)
-                        SettingsTarget.Hidden -> HiddenPage(catalog.hidden, { layers.add(Layer.Menu(it)) }, ::back)
-                        SettingsTarget.Licences -> LicencesPage(::back)
-                        else -> Unit
+                        SettingsTarget.Limits -> LimitsPage(prefs, catalog, host.exempt, { layers.add(Layer.LimitsOf(it)) }, keepStrict, ::back)
+                        SettingsTarget.Modes -> ModesPage(
+                            prefs, mode, { layers.add(Layer.ModeEdit(it.id)) },
+                            onAdd = { added -> host.changeRules { it.withMode(added) }; layers.add(Layer.ModeEdit(added.id)) }, keepStrict, ::back,
+                        )
+                        SettingsTarget.Strictness -> StrictnessPage(prefs, changeLimits, keepStrict, ::back)
+                        SettingsTarget.Today -> TodayPage(
+                            remember(visits, info.time) { host.review() }, catalog, accessEnabled, prefs.slowToLoosen && prefs.budgets.isNotEmpty(), ::needAccess,
+                            onClear = { host.clearUsage(); visits++ }, ::back,
+                        )
+                        SettingsTarget.Quiet -> QuietPage(
+                            prefs.quiet, prefs.dots, quietAllowed, remember(visits, info.time) { host.held().size }, catalog,
+                            onSwitch = { on -> if (on) withQuiet { changeQuiet { it.copy(on = true) } } else changeQuiet { it.copy(on = false) } },
+                            onDots = { on ->
+                                if (on) withQuiet { host.update { it.copy(dots = true) }; host.dotsChanged() }
+                                else { host.update { it.copy(dots = false) }; host.dotsChanged() }
+                            },
+                            onTime = { layers.add(Layer.Delivery(prefs.quiet.times.indexOf(it))) },
+                            onAddTime = {
+                                val time = (0 until 24).map { (12 + it) % 24 * 60 }.first { it !in prefs.quiet.times }
+                                changeQuiet { it.copy(times = (it.times + time).sorted()) }
+                                layers.add(Layer.Delivery(host.prefs.value.quiet.times.indexOf(time)))
+                            },
+                            onOthers = { arrival -> changeQuiet { it.copy(others = arrival, apps = it.apps.filterValues { a -> a != arrival }) } },
+                            onApps = { go(SettingsTarget.QuietApps) }, onInbox = { go(SettingsTarget.Inbox) },
+                            onForget = { who -> changeQuiet { it.copy(people = it.people - who) } },
+                            onAccess = { withQuiet { } }, ::back,
+                        )
+                        SettingsTarget.QuietApps -> QuietAppsPage(prefs.quiet, catalog, host.exempt, { layers.add(Layer.ArrivalOf(it)) }, ::back)
+                        SettingsTarget.Inbox -> InboxPage(remember(visits, info.time) { host.held() }, catalog, { layers.add(Layer.HeldItem(it)) }, ::back)
+                        SettingsTarget.Hidden -> HiddenPage(catalog.hidden, ::options, ::back)
+                        SettingsTarget.Permissions -> PermissionsPage(
+                            isDefaultHome, accessEnabled, quietAllowed, remember { host.isProtected() },
+                            host::openHomeSettings, { go(SettingsTarget.Access) },
+                            { if (quietAllowed) host.openQuietAccess() else withQuiet { } }, host::openBatterySettings, ::back,
+                        )
+                        SettingsTarget.Phone -> PhonePage(host::openSystem, ::back)
+                        SettingsTarget.Backup -> BackupPage(
+                            backupMessage?.let { stringResource(it) },
+                            { host.saveBackup { ok -> backupMessage = if (ok) R.string.backup_saved else R.string.backup_failed } },
+                            { host.restoreBackup { ok -> backupMessage = if (ok) R.string.backup_restored else R.string.backup_unreadable } }, ::back,
+                        )
+                        SettingsTarget.Report -> ReportPage(remember { host.report() }, host::shareReport, ::back)
+                        SettingsTarget.About -> AboutPage(::back)
+                        SettingsTarget.DefaultHome, SettingsTarget.Access -> Unit
                     }
                     is Layer.ActionFor -> ActionPage(
                         shown.trigger, prefs, catalog, { setAction(shown.trigger, it) }, { layers.add(Layer.PickApp(shown.trigger)) }, ::back,
@@ -260,37 +421,126 @@ fun LauncherRoot(
                         shown.trigger, catalog.apps, prefs.action(shown.trigger).app,
                         { setAction(shown.trigger, Action(Act.App, it.id)) }, ::back,
                     )
-                    Layer.Access -> AccessPage(host::openAccessSettings, host::showOwnInfo, ::back)
-                    is Layer.Ask -> {
-                        val pkg = shown.app.entry.pkg
-                        AskTime(
-                            shown.app.name, timeUp = false, prefs.pauseSeconds, prefs.lastMinutes[pkg],
-                            onPick = { minutes ->
-                                host.update { it.copy(lastMinutes = it.lastMinutes + (pkg to minutes)) }
-                                host.startSession(pkg, minutes)
-                                host.launch(shown.app.entry)
+                    is Layer.ModeEdit -> prefs.chosen.mode(shown.id)?.let { edited ->
+                        ModePage(
+                            edited, prefs, mode, fixed,
+                            onChange = { new -> changeMode(shown.id) { new } },
+                            onQuiet = { on ->
+                                if (on) withQuiet { changeMode(shown.id) { it.copy(quiet = true) } } else changeMode(shown.id) { it.copy(quiet = false) }
                             },
-                            onClose = { layers.remove(shown) },
+                            onField = {
+                                layers.add(
+                                    when (it) {
+                                        ModeField.Name -> Layer.ModeName(shown.id)
+                                        ModeField.Home, ModeField.Closed -> Layer.ModeApps(shown.id, it)
+                                        ModeField.Start, ModeField.End -> Layer.ModeTime(shown.id, it)
+                                    },
+                                )
+                            },
+                            onStart = { host.startMode(shown.id, null) }, onEnd = { host.endMode() },
+                            onRemove = { layers.remove(shown); host.changeRules { it.withoutMode(shown.id) } },
+                            keepStrict, ::back,
                         )
                     }
+                    is Layer.ModeApps -> prefs.chosen.mode(shown.id)?.let { edited ->
+                        if (shown.field == ModeField.Home) PickAppsPage(
+                            stringResource(R.string.home_apps), stringResource(R.string.mode_home_note), catalog.apps,
+                            { it.id in edited.home }, edited.home.size < Prefs.MAX_FAVOURITES,
+                            { app -> changeMode(shown.id) { m -> m.copy(home = if (app.id in m.home) m.home - app.id else m.home + app.id) } }, ::back,
+                        ) else PickAppsPage(
+                            stringResource(R.string.closed_apps), stringResource(R.string.closed_note),
+                            catalog.packages.filter { it.entry.pkg !in host.exempt }, { it.entry.pkg in edited.closed }, true,
+                            { app ->
+                                val pkg = app.entry.pkg
+                                val adding = pkg !in edited.closed
+                                changeMode(shown.id) { m -> m.copy(closed = if (pkg in m.closed) m.closed - pkg else m.closed + pkg) }
+                                if (adding) needAccess()
+                            },
+                            ::back,
+                        )
+                    }
+                    Layer.Access -> AccessPage(remember { host.isProtected() }, host::openAccessSettings, host::showOwnInfo, ::back)
+                    Layer.QuietAccess -> QuietAccessPage(host::openQuietAccess, host::showOwnInfo, ::back)
                 }
             }
 
             Sheet(layers.lastOrNull() as? Layer.Panel, onDismiss = ::back) { panel ->
                 when (panel) {
-                    is Layer.Menu -> AppMenu(
-                        panel.app,
-                        menuFor(
-                            panel.app, prefs, catalog, host,
-                            onTimed = ::toggleTimed,
-                            onRename = { layers.add(Layer.Rename(panel.app)) },
-                            close = { layers.remove(panel) },
-                        ),
+                    is Layer.Ask -> {
+                        val pkg = panel.app.entry.pkg
+                        val asking = panel.prompt is Prompt.Ask
+                        PromptCard(
+                            panel.app.name, panel.prompt, waitFor(panel.prompt, prefs.pauseSeconds, panel.use.extended),
+                            remember { host.spent(pkg) }, prefs.lastMinutes[pkg], prefs.budgets[pkg]?.let { it - panel.use.minutes },
+                            onPick = { minutes ->
+                                if (asking) host.update { it.copy(lastMinutes = it.lastMinutes + (pkg to minutes)) }
+                                host.startSession(pkg, minutes, extra = !asking)
+                                host.launch(panel.app.entry)
+                            },
+                            onClose = ::back,
+                        )
+                    }
+                    is Layer.Menu -> Menu(
+                        panel, prefs, catalog, host,
+                        onShortcut = { layers.remove(panel); open(AppItem(it, it.label)) },
+                        onTimed = {
+                            changeLimits { it.toggledTimed(panel.app.entry.pkg) }
+                            // On its own page the permission takes over; there is no menu to come back to.
+                            if (layers.lastOrNull() != panel) layers.remove(panel)
+                        },
+                        onLimit = { layers.add(Layer.LimitsOf(panel.app)) },
+                        onRename = { layers.add(Layer.Rename(panel.app)) },
+                        close = { layers.remove(panel) },
                     )
-                    is Layer.Rename -> RenameForm(panel.app) { name ->
+                    is Layer.Rename -> RenameForm(stringResource(R.string.rename), panel.app.name, panel.app.entry.label) { name ->
                         host.update { it.renamed(panel.app.id, name, panel.app.entry.label) }
                         layers.remove(panel)
                     }
+                    is Layer.LimitsOf -> LimitForm(panel.app, prefs, changeLimits)
+                    Layer.Modes -> ModeSheet(
+                        prefs, mode, fixed,
+                        onStart = { chosen, minutes ->
+                            layers.remove(panel)
+                            host.startMode(chosen.id, minutes?.let { System.currentTimeMillis() + it * 60_000L })
+                        },
+                        onEnd = { layers.remove(panel); host.endMode() },
+                        onManage = { layers.remove(panel); go(SettingsTarget.Modes) },
+                    )
+                    is Layer.ModeName -> RenameForm(stringResource(R.string.name), prefs.chosen.mode(panel.id)?.name.orEmpty(), prefs.chosen.mode(panel.id)?.name.orEmpty()) { name ->
+                        if (name.isNotBlank()) changeMode(panel.id) { it.copy(name = name.trim()) }
+                        layers.remove(panel)
+                    }
+                    is Layer.ModeTime -> prefs.chosen.mode(panel.id)?.schedule?.let { schedule ->
+                        val start = panel.field == ModeField.Start
+                        TimeForm(
+                            stringResource(if (start) R.string.starts else R.string.ends), if (start) schedule.start else schedule.end,
+                            onChange = { m -> changeMode(panel.id) { it.copy(schedule = if (start) schedule.copy(start = m) else schedule.copy(end = m)) } },
+                        )
+                    }
+                    is Layer.Delivery -> prefs.quiet.times.getOrNull(panel.index)?.let { time ->
+                        TimeForm(
+                            stringResource(R.string.deliveries), time,
+                            onChange = { m ->
+                                if (m !in prefs.quiet.times) {
+                                    val times = prefs.quiet.times.toMutableList().apply { set(panel.index, m) }.sorted()
+                                    changeQuiet { it.copy(times = times) }
+                                    // Times stay in order, so this one may have moved.
+                                    layers.remove(panel)
+                                    layers.add(Layer.Delivery(times.indexOf(m)))
+                                }
+                            },
+                            onRemove = if (prefs.quiet.times.size < 2) null else {
+                                { layers.remove(panel); changeQuiet { it.copy(times = it.times - time) } }
+                            },
+                        )
+                    }
+                    is Layer.ArrivalOf -> ArrivalForm(panel.app, prefs.quiet) { arrival -> changeQuiet { it.withArrival(panel.app.entry.pkg, arrival) } }
+                    is Layer.HeldItem -> HeldMenu(
+                        panel.item, catalog.forPackage(panel.item.pkg)?.name ?: panel.item.pkg,
+                        onOpen = { layers.remove(panel); host.openHeld(panel.item) },
+                        onPerson = { layers.remove(panel); changeQuiet { it.copy(people = it.people + panel.item.who) } },
+                        onApp = { layers.remove(panel); changeQuiet { it.withArrival(panel.item.pkg, Arrival.Now) } },
+                    )
                 }
             }
         }
@@ -300,32 +550,49 @@ fun LauncherRoot(
 }
 
 @Composable
-private fun menuFor(
-    app: AppItem,
+private fun Menu(
+    menu: Layer.Menu,
     prefs: Prefs,
     catalog: Catalog,
     host: LauncherHost,
-    onTimed: (AppItem) -> Unit,
+    onShortcut: (AppEntry) -> Unit,
+    onTimed: () -> Unit,
+    onLimit: () -> Unit,
     onRename: () -> Unit,
     close: () -> Unit,
-): List<MenuChoice> = buildList {
+) {
+    val app = menu.app
+    val pkg = app.entry.pkg
+
     @Composable
-    fun choice(label: Int, enabled: Boolean = true, action: () -> Unit) {
-        add(MenuChoice(stringResource(label), enabled) { close(); action() })
-    }
+    fun choice(label: Int, enabled: Boolean = true, value: String? = null, action: () -> Unit) =
+        MenuChoice(stringResource(label), enabled, value) { close(); action() }
 
     val hidden = app.id in prefs.hidden
-    when {
-        hidden -> Unit
-        app.id in prefs.favourites -> choice(R.string.remove_home) { host.update { it.withoutFavourite(app.id) } }
-        catalog.favourites.size >= Prefs.MAX_FAVOURITES -> choice(R.string.home_full, enabled = false) { }
-        else -> choice(R.string.add_home) { host.update { it.withFavourite(app.id) } }
-    }
-    choice(R.string.rename, action = onRename)
-    choice(if (app.entry.pkg in prefs.timed) R.string.ask_time_off else R.string.ask_time_on) { onTimed(app) }
-    choice(if (hidden) R.string.unhide else R.string.hide) { host.update { it.toggledHidden(app.id) } }
-    choice(R.string.app_info) { host.showInfo(app.entry) }
-    if (!app.entry.system) choice(R.string.uninstall) { host.uninstall(app.entry) }
+    val limitable = pkg !in host.exempt
+    AppMenu(
+        app,
+        spent = remember { host.spent(pkg) },
+        shortcuts = menu.shortcuts.map { MenuChoice(it.label) { onShortcut(it) } },
+        home = when {
+            hidden -> null
+            app.id in prefs.favourites -> choice(R.string.remove_home) { host.update { it.withoutFavourite(app.id) } }
+            prefs.favourites.count { catalog.find(it) != null } >= Prefs.MAX_FAVOURITES -> choice(R.string.home_full, enabled = false) { }
+            else -> choice(R.string.add_home) { host.update { it.withFavourite(app.id) } }
+        },
+        timed = if (limitable) pkg in prefs.chosen.timed else null,
+        onTimed = onTimed,
+        choices = listOfNotNull(
+            if (limitable) choice(R.string.time_a_day, value = prefs.chosen.budgets[pkg]?.let { duration(it * 60_000L) } ?: stringResource(R.string.no_limit), action = onLimit) else null,
+            choice(R.string.rename, action = onRename),
+            choice(if (hidden) R.string.unhide else R.string.hide) { host.update { it.toggledHidden(app.id) } },
+        ),
+        system = buildList {
+            add(choice(R.string.app_info) { host.showInfo(app.entry) })
+            if (app.entry.shortcut != null) add(choice(R.string.remove) { host.unpin(app.entry) })
+            else if (!app.entry.system) add(choice(R.string.uninstall) { host.uninstall(app.entry) })
+        },
+    )
 }
 
 /**

@@ -1,0 +1,249 @@
+package app.plain.service
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
+import android.content.res.Resources
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.SystemClock
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.Log
+import androidx.core.app.NotificationManagerCompat
+import app.plain.core.MODE_HOLD_MS
+import app.plain.core.Note
+import app.plain.core.Verdict
+import app.plain.core.delivering
+import app.plain.core.judge
+import app.plain.model
+import java.time.LocalDateTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+/** A notification that is being held back, as the inbox shows it. */
+class Held(val key: String, val pkg: String, val title: String, val text: String, val at: Long, val open: PendingIntent?) {
+    val who: String get() = Note(pkg, title).who
+}
+
+/**
+ * Holds notifications back with Android's own snooze, so they return complete and nothing is
+ * copied or stored here. While holding, Android's sounds are off and this service plays them for
+ * whatever may interrupt; otherwise the phone would buzz before a notification could be held.
+ */
+class QuietService : NotificationListenerService() {
+    private var scope: CoroutineScope? = null
+    private var holding = false
+    private var lastDeliverySound = -DELIVERY_SOUND_GAP_MS
+
+    override fun onListenerConnected() {
+        current = this
+        scope?.cancel()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
+            it.launch {
+                combine(model.prefs, model.mode) { p, m -> p.quiet.on || m?.mode?.quiet == true }
+                    .distinctUntilChanged().collect(::hold)
+            }
+            it.launch {
+                combine(model.prefs, model.mode) { p, m -> p.quiet to m }.distinctUntilChanged().collect { release() }
+            }
+        }
+        updateDots()
+    }
+
+    override fun onListenerDisconnected() {
+        scope?.cancel()
+        scope = null
+        holding = false
+        if (current === this) current = null
+        model.waiting.value = emptySet()
+    }
+
+    /** The hint ends by itself if this service stops, so the phone can never be left silent. */
+    private fun hold(on: Boolean) {
+        holding = on
+        attempt { requestListenerHints(if (on) HINT_HOST_DISABLE_NOTIFICATION_EFFECTS else 0) }
+        // What is already in the shade was seen; only new arrivals are held.
+    }
+
+    /** Gives back what the current choices would no longer hold: snoozing again moves the return forward. */
+    private fun release() = attempt {
+        val now = LocalDateTime.now()
+        val mine = snoozedNotifications.orEmpty().filter { it.key.hashCode() in model.held }
+        model.held = mine.mapTo(HashSet()) { it.key.hashCode() }
+        mine.forEach {
+            if (judge(note(it), model.prefs.value.quiet, model.mode.value, now) == Verdict.Pass) snoozeNotification(it.key, RELEASE_MS)
+        }
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification, ranking: RankingMap) {
+        updateDots()
+        if (!holding || sbn.packageName == packageName) return
+        val quiet = model.prefs.value.quiet
+        val now = LocalDateTime.now()
+        model.held -= sbn.key.hashCode()
+        when (val verdict = judge(note(sbn), quiet, model.mode.value, now, modeHoldMs)) {
+            Verdict.Pass -> if (!sbn.isGroupSummary()) alert(sbn, ranking, quiet.on && delivering(quiet.times, now))
+            Verdict.Drop -> attempt { cancelNotification(sbn.key) }
+            is Verdict.Hold -> attempt {
+                snoozeNotification(sbn.key, verdict.ms)
+                model.held += sbn.key.hashCode()
+            }
+        }
+        // Updates of something already in the shade are not news.
+        remember(sbn.key)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        seen.remove(sbn.key)
+        updateDots()
+    }
+
+    private val seen = LinkedHashSet<String>()
+
+    private fun remember(key: String) {
+        seen.add(key)
+        if (seen.size > 200) seen.remove(seen.first())
+    }
+
+    /** Sound and vibration as the channel wants them, since Android's own are off while holding. */
+    @SuppressLint("MissingPermission")
+    private fun alert(sbn: StatusBarNotification, map: RankingMap, delivery: Boolean) {
+        val update = sbn.key in seen
+        if (update && sbn.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0) return
+        if (sbn.isOngoing && update) return
+        val ranking = Ranking()
+        if (!map.getRanking(sbn.key, ranking) || !ranking.matchesInterruptionFilter()) return
+        val channel = ranking.channel ?: return
+        if (channel.importance < android.app.NotificationManager.IMPORTANCE_DEFAULT) return
+        // Calls keep ringing through Android itself.
+        if (channel.audioAttributes?.usage == android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE) return
+        if (delivery) {
+            // One sound for the whole delivery.
+            val time = SystemClock.elapsedRealtime()
+            if (time - lastDeliverySound < DELIVERY_SOUND_GAP_MS) return
+            lastDeliverySound = time
+        }
+        val audio = getSystemService(android.media.AudioManager::class.java)
+        attempt {
+            if (audio.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL) channel.sound?.let { uri ->
+                RingtoneManager.getRingtone(this, uri)?.apply {
+                    channel.audioAttributes?.let { audioAttributes = it }
+                    play()
+                }
+            }
+            if (audio.ringerMode != android.media.AudioManager.RINGER_MODE_SILENT && channel.shouldVibrate()) {
+                getSystemService(Vibrator::class.java)?.vibrate(
+                    channel.vibrationPattern?.takeIf { it.isNotEmpty() }?.let { VibrationEffect.createWaveform(it, -1) }
+                        ?: VibrationEffect.createWaveform(longArrayOf(0, 180, 120, 180), -1),
+                )
+            }
+        }
+    }
+
+    private fun updateDots() {
+        if (!model.prefs.value.dots) {
+            if (model.waiting.value.isNotEmpty()) model.waiting.value = emptySet()
+            return
+        }
+        attempt {
+            model.waiting.value = activeNotifications.orEmpty()
+                .filter { it.isClearable && !it.isGroupSummary() }.mapTo(HashSet()) { it.packageName }
+        }
+    }
+
+    private fun held(): List<Held> = try {
+        snoozedNotifications.orEmpty().filter { !it.isGroupSummary() }.sortedByDescending { it.postTime }.map {
+            val note = note(it)
+            Held(it.key, it.packageName, note.title, note.text, it.postTime, it.notification.contentIntent)
+        }
+    } catch (e: RuntimeException) {
+        Log.w("Plain", "Could not read held notifications", e)
+        emptyList()
+    }
+
+    /** Android can drop the connection at any moment; that must not take the home screen with it. */
+    private inline fun attempt(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: RuntimeException) {
+            Log.w("Plain", "Notification access failed", e)
+        }
+    }
+
+    companion object {
+        private const val RELEASE_MS = 500L
+
+        /** Before Android 12 a held notification cannot be given back early, so there it is held in short stretches. */
+        private val modeHoldMs = if (Build.VERSION.SDK_INT >= 31) MODE_HOLD_MS else 15 * 60_000L
+        private const val DELIVERY_SOUND_GAP_MS = 5 * 60_000L
+        private var current: QuietService? = null
+
+        val isConnected: Boolean get() = current != null
+
+        fun heldNow(): List<Held> = current?.held().orEmpty()
+
+        fun dotsChanged() { current?.updateDots() }
+
+        fun isEnabled(context: Context): Boolean =
+            context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+
+        /** Some phones forget to start listeners after an update; this asks again. */
+        fun reconnect(context: Context) {
+            if (current != null || !isEnabled(context)) return
+            runCatching { requestRebind(ComponentName(context, QuietService::class.java)) }
+        }
+
+        private val urgentCategories = buildSet {
+            add(Notification.CATEGORY_CALL)
+            add(Notification.CATEGORY_ALARM)
+            add(Notification.CATEGORY_REMINDER)
+            add(Notification.CATEGORY_EVENT)
+            add(Notification.CATEGORY_TRANSPORT)
+            add(Notification.CATEGORY_NAVIGATION)
+            add(Notification.CATEGORY_SERVICE)
+            add(Notification.CATEGORY_PROGRESS)
+            add(Notification.CATEGORY_SYSTEM)
+            add(Notification.CATEGORY_ERROR)
+            add("stopwatch")
+            add("missed_call")
+            add("location_sharing")
+        }
+
+        /** The words Android 15 and later put in place of a hidden sign-in code. */
+        @get:SuppressLint("DiscouragedApi")
+        private val redactedText: String? by lazy {
+            val system = Resources.getSystem()
+            system.getIdentifier("redacted_notification_message", "string", "android")
+                .takeIf { it != 0 }?.let(system::getString)
+        }
+
+        private fun StatusBarNotification.isGroupSummary() = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+
+        fun note(sbn: StatusBarNotification): Note {
+            val n = sbn.notification
+            val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val text = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))
+                ?.toString().orEmpty()
+            return Note(
+                pkg = sbn.packageName, title = title, text = text,
+                urgent = !sbn.isClearable || n.category in urgentCategories || n.fullScreenIntent != null ||
+                    n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) || n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) ||
+                    sbn.packageName in systemSources,
+                redacted = Build.VERSION.SDK_INT >= 35 && redactedText.let { it != null && it == text },
+                summary = sbn.isGroupSummary(),
+            )
+        }
+
+        private val systemSources = setOf("android", "com.android.systemui", "com.android.phone", "com.android.server.telecom", "com.android.cellbroadcastreceiver", "com.google.android.cellbroadcastreceiver", "com.android.cellbroadcastreceiver.module")
+    }
+}

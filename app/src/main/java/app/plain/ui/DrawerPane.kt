@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.systemGestureExclusion
@@ -50,10 +51,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -62,6 +63,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -79,9 +81,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import app.plain.R
-import app.plain.core.Align
 import app.plain.core.AppItem
 import app.plain.core.Catalog
+import app.plain.core.normalize
 import app.plain.core.search
 import kotlin.math.ceil
 import kotlinx.coroutines.launch
@@ -90,19 +92,30 @@ import kotlinx.coroutines.launch
 @Composable
 fun DrawerPane(
     catalog: Catalog,
-    letterIndex: Boolean,
     panes: PaneState,
+    /** Whether a page or a card is on top. */
+    covered: Boolean,
     onLaunch: (AppItem) -> Unit,
     onOptions: (AppItem) -> Unit,
     onSettings: () -> Unit,
     onSearchWeb: (String) -> Unit,
+    onSystem: (SystemPage) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val field = rememberTextFieldState()
     val query = field.text.toString()
     val results = remember(catalog, query) { search(catalog.apps, query) }
     val searching = query.isNotBlank()
+    val resources = LocalResources.current
+    val pages = remember(resources, query) {
+        val wanted = normalize(query.trim())
+        if (wanted.length < 3) emptyList() else SystemPage.entries.filter { page ->
+            normalize("${resources.getString(page.label)} ${resources.getString(page.words)}").split(' ').any { it.startsWith(wanted) } ||
+                normalize(resources.getString(page.label)).startsWith(wanted)
+        }.take(4)
+    }
     val list = rememberLazyListState()
+    var letter by remember { mutableStateOf<Char?>(null) }
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -110,8 +123,9 @@ fun DrawerPane(
     val window = LocalWindowInfo.current.containerSize
     val width = window.width.toFloat()
     val height = window.height.toFloat()
-    val look = LocalLook.current
     val ink = Ink.text
+
+    val typing = panes.open && !covered
 
     LaunchedEffect(panes.open) {
         if (panes.open) {
@@ -121,10 +135,13 @@ fun DrawerPane(
                 focus.requestFocus()
                 keyboard?.show()
             }
-        } else {
-            keyboard?.hide()
+        } else field.clearText()
+    }
+    // Whenever something else has the screen, the keyboard goes.
+    LaunchedEffect(typing) {
+        if (!typing) {
             focusManager.clearFocus()
-            field.clearText()
+            keyboard?.hide()
         }
     }
     // Start from the top for a new search, and again next time the list opens.
@@ -151,10 +168,18 @@ fun DrawerPane(
                 Orientation.Horizontal,
                 onDragStopped = { panes.settle((if (panes.side == Side.Left) it else -it) / width) },
             )
-            .nestedScroll(pullToClose),
+            .nestedScroll(pullToClose)
+            .sidePadding()
+            .readable(),
     ) {
+        val line = if (searching) Ink.dim else Ink.line
         Row(
-            Modifier.fillMaxWidth().padding(top = 36.dp).height(48.dp),
+            // One line under both the field and its button.
+            Modifier.fillMaxWidth().padding(top = 36.dp).height(52.dp).drawBehind {
+                val inset = Grid.edge.toPx()
+                val y = size.height - 0.5.dp.toPx()
+                drawLine(line, Offset(inset, y), Offset(size.width - inset, y), 1.dp.toPx())
+            },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val searchLabel = stringResource(R.string.search_apps)
@@ -171,6 +196,7 @@ fun DrawerPane(
                 onKeyboardAction = {
                     val first = results.firstOrNull()
                     if (searching && first != null) onLaunch(first)
+                    else if (pages.isNotEmpty()) onSystem(pages.first())
                     else if (searching) onSearchWeb(query.trim())
                     else keyboard?.hide()
                 },
@@ -178,17 +204,13 @@ fun DrawerPane(
                     .weight(1f)
                     .padding(start = Grid.edge)
                     .focusRequester(focus)
+                    // Before Android 9 a cleared focus jumps straight back to the first field that would take it.
+                    .focusProperties { canFocus = typing }
                     .semantics { contentDescription = searchLabel },
                 decorator = { inner ->
-                    val line = if (searching) ink else Ink.line
-                    Box(
-                        Modifier.height(48.dp).drawBehind {
-                            val w = 1.5.dp.toPx()
-                            drawLine(line, Offset(0f, size.height - w / 2), Offset(size.width, size.height - w / 2), w, StrokeCap.Round)
-                        },
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (field.text.isEmpty()) Label(searchLabel, Modifier.clearAndSetSemantics { }, size = 22.sp, color = Ink.dim)
+                    Box(Modifier.height(52.dp), contentAlignment = Alignment.CenterStart) {
+                        // Clear of the cursor.
+                        if (field.text.isEmpty()) Label(searchLabel, Modifier.padding(start = 5.dp).clearAndSetSemantics { }, size = 22.sp, color = Ink.dim)
                         inner()
                     }
                 },
@@ -210,15 +232,18 @@ fun DrawerPane(
             ) {
                 itemsIndexed(results, key = { _, app -> app.id }, contentType = { _, _ -> 0 }) { i, app ->
                     // While searching, only the app that Go will open is at full strength.
-                    AppRow(app, strong = !searching || i == 0, onLaunch, onOptions)
+                    // And while sliding along the letters, only the apps under that letter.
+                    AppRow(app, strong = letter?.let { it == app.section } ?: (!searching || i == 0), onLaunch, onOptions)
+                }
+                items(pages, key = { "page-$it" }) { page ->
+                    NavRow(stringResource(page.label), stringResource(R.string.phone_settings)) { onSystem(page) }
                 }
                 if (searching && results.isEmpty()) item(key = "web") {
                     NavRow(stringResource(R.string.search_web, query.trim())) { onSearchWeb(query.trim()) }
                 }
             }
-            if (letterIndex && !searching && catalog.sections.size > 1) {
-                val edge = if (look.align == Align.Right) Alignment.CenterStart else Alignment.CenterEnd
-                LetterIndex(catalog, list, Modifier.align(edge).padding(bottom = bottom)) { keyboard?.hide() }
+            if (!searching && catalog.sections.size > 1) {
+                LetterIndex(catalog, list, Modifier.align(Alignment.CenterEnd).padding(bottom = bottom), { letter = it }) { keyboard?.hide() }
             }
         }
     }
@@ -227,16 +252,12 @@ fun DrawerPane(
 @Composable
 private fun AppRow(app: AppItem, strong: Boolean, onLaunch: (AppItem) -> Unit, onOptions: (AppItem) -> Unit) {
     val haptics = LocalHapticFeedback.current
-    val look = LocalLook.current
     val source = remember { MutableInteractionSource() }
     val ink by animateColorAsState(if (strong) Ink.text else Ink.dim, tween(120), label = "row")
-    // The letter index lives on the empty side.
-    val start = if (look.align == Align.Left) Grid.edge else 52.dp
-    val end = if (look.align == Align.Right) Grid.edge else 52.dp
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = look.row.coerceIn(46.dp, 64.dp))
+            .heightIn(min = Grid.listRow)
             .pressFade(source)
             .combinedClickable(
                 source, indication = null,
@@ -247,25 +268,25 @@ private fun AppRow(app: AppItem, strong: Boolean, onLaunch: (AppItem) -> Unit, o
                 },
                 onClick = { onLaunch(app) },
             )
-            .padding(start = start, end = end),
-        horizontalArrangement = Arrangement.spacedBy(10.dp, look.horizontal),
+            // Clear of the letters on the right.
+            .padding(start = Grid.edge, end = 52.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Label(look.appName(app.name), Modifier.weight(1f, fill = false), size = look.appText, color = ink)
+        Label(app.name, Modifier.weight(1f, fill = false), size = Type.app, color = ink)
         if (app.entry.work) Label(stringResource(R.string.work), size = 13.sp, color = Ink.dim)
     }
 }
 
 /** Slide along the letters to jump. Shrinks to fit above the keyboard instead of being cut off. */
 @Composable
-private fun LetterIndex(catalog: Catalog, list: LazyListState, modifier: Modifier, onRelease: () -> Unit) {
+private fun LetterIndex(catalog: Catalog, list: LazyListState, modifier: Modifier, onLetter: (Char?) -> Unit, onRelease: () -> Unit) {
     val sections = catalog.sections
     val measurer = rememberTextMeasurer(cacheSize = 96)
     val strong = Ink.text
     val dim = Ink.dim
     val small = textStyle(11.sp)
     val large = textStyle(56.sp, weight = FontWeight.Light)
-    val mirrored = LocalLook.current.align == Align.Right
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val release by rememberUpdatedState(onRelease)
@@ -285,6 +306,7 @@ private fun LetterIndex(catalog: Catalog, list: LazyListState, modifier: Modifie
                         val i = (y / size.height * sections.size).toInt().coerceIn(sections.indices)
                         if (i == active) return
                         active = i
+                        onLetter(sections[i].first)
                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                         scope.launch { list.scrollToItem(sections[i].second) }
                     }
@@ -301,6 +323,7 @@ private fun LetterIndex(catalog: Catalog, list: LazyListState, modifier: Modifie
                             }
                         } finally {
                             active = null
+                            onLetter(null)
                         }
                         release()
                     }
@@ -308,7 +331,7 @@ private fun LetterIndex(catalog: Catalog, list: LazyListState, modifier: Modifie
                 .drawBehind {
                     val pitch = size.height / sections.size
                     val every = ceil(12.dp.toPx() / pitch).toInt().coerceAtLeast(1)
-                    val x = if (mirrored) 20.dp.toPx() else size.width - 20.dp.toPx()
+                    val x = size.width - 20.dp.toPx()
                     sections.forEachIndexed { i, (letter, _) ->
                         val isActive = i == active
                         if (i % every != 0 && !isActive) return@forEachIndexed
@@ -318,7 +341,7 @@ private fun LetterIndex(catalog: Catalog, list: LazyListState, modifier: Modifie
                         drawText(text, topLeft = Offset(x - text.size.width / 2f, y - text.size.height / 2f))
                         if (isActive) {
                             val big = measurer.measure(letter.toString(), large)
-                            drawText(big, topLeft = Offset(x + (if (mirrored) 92 else -92).dp.toPx() - big.size.width / 2f, y - big.size.height / 2f))
+                            drawText(big, topLeft = Offset(x + (-92).dp.toPx() - big.size.width / 2f, y - big.size.height / 2f))
                         }
                     }
                 },

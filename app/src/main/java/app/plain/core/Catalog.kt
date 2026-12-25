@@ -15,8 +15,10 @@ data class AppEntry(
     val label: String,
     val system: Boolean = false,
     val work: Boolean = false,
+    /** Set for a web page or shortcut that another app placed here; then [cls] is not used to open it. */
+    val shortcut: String? = null,
 ) {
-    val id: String get() = "$pkg/$cls@$user"
+    val id: String get() = if (shortcut == null) "$pkg/$cls@$user" else "$pkg/#$shortcut@$user"
 }
 
 /** An app as the user sees it, with everything search needs already computed. */
@@ -33,6 +35,7 @@ class AppItem(val entry: AppEntry, val name: String) {
 @Immutable
 class Catalog(
     val apps: List<AppItem>,
+    /** What home shows: the choice of the current mode, or the usual apps. */
     val favourites: List<AppItem>,
     val hidden: List<AppItem>,
     /** Every app including hidden ones, for the settings pickers. */
@@ -44,13 +47,24 @@ class Catalog(
 
     fun nameOf(id: String): String? = byId[id]?.name
 
+    /** The app itself rather than one of its shortcuts. */
+    fun forPackage(pkg: String): AppItem? = all.firstOrNull { it.entry.pkg == pkg && it.entry.shortcut == null }
+
+    /** One row per package, for settings that apply to a whole app. */
+    val packages: List<AppItem> by lazy { all.filter { it.entry.shortcut == null }.distinctBy { it.entry.pkg } }
+
     /** First list position of each letter, in list order. */
     val sections: List<Pair<Char, Int>> = buildList {
         apps.forEachIndexed { i, app -> if (none { it.first == app.section }) add(app.section to i) }
     }
 }
 
-fun buildCatalog(entries: List<AppEntry>, prefs: Prefs, collator: Collator = defaultCollator()): Catalog {
+fun buildCatalog(
+    entries: List<AppEntry>,
+    prefs: Prefs,
+    home: List<String> = prefs.favourites,
+    collator: Collator = defaultCollator(),
+): Catalog {
     val all = entries
         .map { AppItem(it, prefs.renamed[it.id] ?: it.label) }
         .map { it to collator.getCollationKey(it.name) }
@@ -66,7 +80,7 @@ fun buildCatalog(entries: List<AppEntry>, prefs: Prefs, collator: Collator = def
     val (hidden, visible) = all.partition { it.id in prefs.hidden }
     return Catalog(
         apps = visible,
-        favourites = prefs.favourites.mapNotNull(byId::get),
+        favourites = home.mapNotNull(byId::get),
         hidden = hidden,
         all = all,
     )

@@ -1,7 +1,6 @@
 package app.plain
 
 import app.plain.core.Prefs
-import app.plain.core.Face
 import app.plain.data.JsonFile
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -26,8 +25,8 @@ class JsonFileTest {
         val file = open()
         assertNull(file.read())
         file.save(Prefs(favourites = listOf("a")))
-        file.save(Prefs(favourites = listOf("a", "ñ"), face = Face.Lora))
-        assertEquals(Prefs(favourites = listOf("a", "ñ"), face = Face.Lora), open().read())
+        file.save(Prefs(favourites = listOf("a", "ñ"), statusBar = true))
+        assertEquals(Prefs(favourites = listOf("a", "ñ"), statusBar = true), open().read())
     }
 
     @Test fun aBrokenFileNeverCrashesAndIsKeptAside() {

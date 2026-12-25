@@ -19,8 +19,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,6 +55,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -61,7 +63,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -71,10 +72,7 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import app.plain.R
 import app.plain.core.Act
-import app.plain.core.Align
 import app.plain.core.AppItem
-import app.plain.core.ClockStyle
-import app.plain.core.Place
 import app.plain.core.Prefs
 import app.plain.core.Trigger
 import kotlin.math.abs
@@ -89,8 +87,11 @@ class HomeActions(
     val settings: () -> Unit = {},
     val chooseApps: () -> Unit = {},
     val openList: () -> Unit = {},
-    val makeDefault: () -> Unit = {},
+    val mode: () -> Unit = {},
 )
+
+/** One line at the bottom of home for something that needs the user, such as limits that are off. */
+class Notice(val text: String, val onClick: () -> Unit)
 
 @Composable
 fun HomePane(
@@ -98,16 +99,17 @@ fun HomePane(
     prefs: Prefs,
     favourites: List<AppItem>,
     appName: (String) -> String?,
-    isDefaultHome: Boolean,
-    covered: () -> Boolean,
+    notice: Notice?,
     panes: PaneState,
     actions: HomeActions,
     modifier: Modifier = Modifier,
-    frozenSnow: Long? = null,
+    mode: String? = null,
+    /** Shown small beside an app, such as the minutes left of its session. */
+    status: (AppItem) -> String? = { null },
+    waiting: Set<String> = emptySet(),
 ) {
     val act by rememberUpdatedState(actions)
     val now by rememberUpdatedState(prefs)
-    val look = LocalLook.current
     val haptics = LocalHapticFeedback.current
     Box(
         modifier
@@ -128,28 +130,37 @@ fun HomePane(
                 )
             },
     ) {
-        if (prefs.snowing(info)) Snow({ panes.progress < 1f && !covered() }, Modifier.fillMaxSize(), frozenSnow)
-
-        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-            Clock(info, prefs) { act.trigger(it) }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val clock: @Composable ColumnScope.() -> Unit = {
+            Clock(info) { act.trigger(it) }
+            if (mode != null) Label(
+                mode,
+                Modifier.align(Alignment.CenterHorizontally)
+                    .quietClick { act.mode() }.padding(horizontal = Grid.edge, vertical = 8.dp),
+                size = 15.sp, color = Ink.dim,
+            )
+        }
+        val apps: @Composable (Modifier) -> Unit = { modifier ->
+            BoxWithConstraints(modifier) {
                 if (favourites.isEmpty()) {
-                    EmptyHome(Modifier.align(look.boxAlign)) { act.chooseApps() }
+                    EmptyHome(Modifier.align(Alignment.Center)) { act.chooseApps() }
                 } else {
-                    val pitch = min(look.row, maxHeight / favourites.size)
-                    val place = when (prefs.place) {
-                        Place.Top -> Alignment.TopCenter
-                        Place.Middle -> Alignment.Center
-                        Place.Bottom -> Alignment.BottomCenter
-                    }
-                    Box(Modifier.align(place)) { Favourites(favourites, pitch, act) }
+                    val pitch = min(Grid.row, maxHeight / favourites.size)
+                    Favourites(favourites, pitch, act, status, waiting)
                 }
             }
-            if (!isDefaultHome) Label(
-                stringResource(R.string.make_default),
-                Modifier.align(Alignment.CenterHorizontally).quietClick { act.makeDefault() }
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                size = 14.sp, color = Ink.dim,
+        }
+        val window = LocalWindowInfo.current.containerSize
+        val wide = window.width > window.height
+        Column(Modifier.fillMaxSize().sidePadding().navigationBarsPadding()) {
+            if (wide) Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { clock() }
+                apps(Modifier.weight(1f).fillMaxHeight().padding(top = 24.dp))
+            } else {
+                clock()
+                apps(Modifier.weight(1f).fillMaxWidth())
+            }
+            if (notice != null) OutlineButton(
+                notice.text, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = Grid.edge, vertical = 8.dp), onClick = notice.onClick,
             )
             Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)) {
                 Corner(Trigger.LeftCorner, prefs, appName, Modifier.align(Alignment.CenterStart), act)
@@ -164,20 +175,14 @@ fun HomePane(
     }
 }
 
-private fun Prefs.snowing(info: HomeInfo) = when (snow) {
-    app.plain.core.Snow.Off -> false
-    app.plain.core.Snow.December -> info.december
-    app.plain.core.Snow.Always -> true
-}
-
 @Composable
 private fun EmptyHome(modifier: Modifier, onChoose: () -> Unit) {
-    Column(modifier.padding(horizontal = Grid.edge), horizontalAlignment = LocalLook.current.horizontal) {
+    Column(modifier.padding(horizontal = Grid.edge), horizontalAlignment = Alignment.CenterHorizontally) {
         PillButton(stringResource(R.string.choose_home_apps), onClick = onChoose)
         Label(
             stringResource(R.string.hint_empty_home), Modifier.padding(top = 18.dp),
             size = 15.sp, color = Ink.dim, maxLines = 4, lineHeight = 22.sp,
-            align = if (LocalLook.current.align == Align.Center) TextAlign.Center else TextAlign.Start,
+            align = TextAlign.Center,
         )
     }
 }
@@ -197,68 +202,33 @@ private fun Corner(trigger: Trigger, prefs: Prefs, appName: (String) -> String?,
         Alignment.Center,
     ) {
         if (icon != null) Image(painterResource(icon), name, Modifier.size(24.dp), colorFilter = ColorFilter.tint(Ink.text))
-        else Label(LocalLook.current.appName(name), Modifier.padding(horizontal = 12.dp).widthIn(max = 130.dp), size = 15.sp)
+        else Label(name, Modifier.padding(horizontal = 12.dp).widthIn(max = 130.dp), size = 15.sp)
     }
 }
 
 // ---- Clock ----
 
 @Composable
-private fun Clock(info: HomeInfo, prefs: Prefs, onTrigger: (Trigger) -> Unit) {
-    val look = LocalLook.current
-    val battery = stringResource(R.string.battery, info.battery)
-    val clock = Modifier.quietClick { onTrigger(Trigger.TapClock) }
-        .semantics { contentDescription = if (prefs.showBattery) "${info.time}. $battery" else info.time }
-    val date = Modifier.quietClick { onTrigger(Trigger.TapDate) }
-    val fraction = if (prefs.showBattery) info.battery / 100f else null
-    when (prefs.clock) {
-        ClockStyle.Ring -> Box(Modifier.fillMaxWidth().padding(top = 64.dp, bottom = 10.dp), Alignment.Center) {
-            Ring(fraction) {
-                Label(info.time, clock, size = 42.sp, tabular = true)
-                if (prefs.showDate) Label(
-                    info.date, date.padding(top = 1.dp).widthIn(max = 142.dp), size = 13.sp, align = TextAlign.Center, maxLines = 2,
-                )
-            }
+internal fun Clock(info: HomeInfo, onTrigger: (Trigger) -> Unit) {
+    val spoken = "${info.time}. ${stringResource(R.string.battery, info.battery)}"
+    Box(Modifier.fillMaxWidth().padding(top = 64.dp, bottom = 10.dp), Alignment.Center) {
+        Ring(info.battery / 100f) {
+            Label(info.time, Modifier.quietClick { onTrigger(Trigger.TapClock) }.semantics { contentDescription = spoken }, size = 42.sp, tabular = true)
+            Label(
+                info.date, Modifier.quietClick { onTrigger(Trigger.TapDate) }.padding(top = 1.dp).widthIn(max = 142.dp),
+                size = 13.sp, align = TextAlign.Center, maxLines = 2,
+            )
         }
-        ClockStyle.Large -> Column(
-            Modifier.fillMaxWidth().padding(start = Grid.edge, end = Grid.edge, top = 72.dp, bottom = 28.dp),
-            horizontalAlignment = look.horizontal,
-        ) {
-            Label(info.time, clock, size = 76.sp, weight = FontWeight.Light, tabular = true)
-            if (prefs.showDate) Label(info.date, date.padding(top = 2.dp), size = 16.sp)
-            if (fraction != null) BatteryLine(fraction, Modifier.padding(top = 18.dp))
-        }
-        ClockStyle.Small -> Column(
-            Modifier.fillMaxWidth().padding(start = Grid.edge, end = Grid.edge, top = 64.dp, bottom = 26.dp),
-            horizontalAlignment = look.horizontal,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Label(info.time, clock, size = 17.sp, weight = FontWeight.Medium, tabular = true)
-                if (prefs.showDate) Label(info.date, date.padding(start = 12.dp), size = 17.sp, color = Ink.dim)
-            }
-            if (fraction != null) BatteryLine(fraction, Modifier.padding(top = 14.dp))
-        }
-        ClockStyle.Off -> Spacer(Modifier.height(72.dp))
-    }
-}
-
-@Composable
-private fun BatteryLine(fraction: Float, modifier: Modifier) {
-    val text = Ink.text
-    val line = Ink.line
-    Canvas(modifier.width(72.dp).height(2.dp)) {
-        val y = size.height / 2
-        drawLine(line, Offset(0f, y), Offset(size.width, y), size.height, StrokeCap.Round)
-        if (fraction > 0f) drawLine(text, Offset(0f, y), Offset(size.width * fraction, y), size.height, StrokeCap.Round)
     }
 }
 
 /** The battery ring. Without a [fraction] only the faint track remains. */
 @Composable
-fun Ring(fraction: Float?, modifier: Modifier = Modifier, diameter: Dp = Grid.ring, content: @Composable () -> Unit) {
+fun Ring(fraction: Float?, modifier: Modifier = Modifier, diameter: Dp = Grid.ring, animated: Boolean = true, content: @Composable () -> Unit) {
     val text = Ink.text
     val line = Ink.line
-    val sweep by animateFloatAsState(fraction ?: 0f, tween(500), label = "ring")
+    val eased by animateFloatAsState(fraction ?: 0f, tween(500), label = "ring")
+    val sweep = if (animated) eased else fraction ?: 0f
     Box(modifier.size(diameter), Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val w = 2.dp.toPx()
@@ -272,6 +242,8 @@ fun Ring(fraction: Float?, modifier: Modifier = Modifier, diameter: Dp = Grid.ri
 }
 
 // ---- Gestures ----
+
+private const val FLICK_MS = 250L
 
 /**
  * One gesture, one of four directions, fixed once the finger has clearly moved. A direction that
@@ -331,7 +303,14 @@ private suspend fun PointerInputScope.homeSwipes(
         }
         if (opens) {
             val v = tracker.calculateVelocity()
-            panes.settle(if (released) along(Offset(v.x, v.y)) / travel else 0f)
+            var speed = if (released) along(Offset(v.x, v.y)) else 0f
+            // A slow phone may report so few points of a quick flick that no speed can be read from them.
+            val end = currentEvent.changes.firstOrNull { it.id == down.id }
+            if (released && speed == 0f && end != null) {
+                val ms = end.uptimeMillis - down.uptimeMillis
+                if (ms in 1..FLICK_MS) speed = along(end.position - down.position) * 1000f / ms
+            }
+            panes.settle(speed / travel)
         }
     }
 }
@@ -340,10 +319,11 @@ private suspend fun PointerInputScope.homeSwipes(
 
 /** Tap to open, hold for options, hold and move to reorder. */
 @Composable
-private fun BoxScope.Favourites(items: List<AppItem>, pitch: Dp, act: HomeActions) {
+private fun BoxScope.Favourites(
+    items: List<AppItem>, pitch: Dp, act: HomeActions, status: (AppItem) -> String?, waiting: Set<String>,
+) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val look = LocalLook.current
     val pitchPx = with(density) { pitch.toPx() }
     var order by remember(items) { mutableStateOf(items.map { it.id }) }
     var held by remember { mutableStateOf<String?>(null) }
@@ -351,7 +331,7 @@ private fun BoxScope.Favourites(items: List<AppItem>, pitch: Dp, act: HomeAction
     // Text must still fit when many favourites or a large font share a small screen.
     val textSize: TextUnit = with(density) {
         val limit = (pitch * 0.7f).toSp()
-        if (limit.value < look.appText.value) limit else look.appText
+        if (limit.value < Type.app.value) limit else Type.app
     }
 
     fun move(id: String, by: Int) {
@@ -382,20 +362,14 @@ private fun BoxScope.Favourites(items: List<AppItem>, pitch: Dp, act: HomeAction
 
                 Box(
                     Modifier
-                        .align(
-                            when (look.align) {
-                                Align.Left -> Alignment.TopStart
-                                Align.Center -> Alignment.TopCenter
-                                Align.Right -> Alignment.TopEnd
-                            },
-                        )
+                        .align(Alignment.TopStart)
                         .offset { IntOffset(0, (if (isHeld) heldY else y.value).roundToInt()) }
                         .graphicsLayer {
                             alpha = fade
                             scaleX = 1f + 0.06f * lift
                             scaleY = scaleX
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
-                                when (look.align) { Align.Left -> 0f; Align.Center -> 0.5f; Align.Right -> 1f }, 0.5f,
+                                0f, 0.5f,
                             )
                         }
                         .height(pitch)
@@ -441,11 +415,17 @@ private fun BoxScope.Favourites(items: List<AppItem>, pitch: Dp, act: HomeAction
                             )
                         }
                         .padding(horizontal = Grid.edge),
-                    contentAlignment = look.boxAlign,
+                    contentAlignment = Alignment.CenterStart,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Label(look.appName(item.name), Modifier.weight(1f, fill = false), size = textSize)
+                        Label(item.name, Modifier.weight(1f, fill = false), size = textSize)
                         if (item.entry.work) Label(stringResource(R.string.work), Modifier.padding(start = 10.dp), size = 13.sp, color = Ink.dim)
+                        if (item.entry.pkg in waiting) {
+                            val ink = Ink.dim
+                            val label = stringResource(R.string.something_new)
+                            Canvas(Modifier.padding(start = 10.dp).size(6.dp).semantics { contentDescription = label }) { drawCircle(ink) }
+                        }
+                        status(item)?.let { Label(it, Modifier.padding(start = 10.dp), size = 13.sp, color = Ink.dim, tabular = true) }
                     }
                 }
             }

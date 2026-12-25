@@ -13,16 +13,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import app.plain.core.Act
 import app.plain.core.Action
-import app.plain.core.Align
-import app.plain.core.Face
 import app.plain.core.Prefs
-import app.plain.core.Theme
 import app.plain.core.Trigger
 import app.plain.ui.LauncherRoot
 import org.junit.Assert.assertEquals
@@ -39,7 +35,7 @@ class ConfigUiTest {
     private val search get() = compose.onNodeWithContentDescription("Search apps")
 
     private fun start() {
-        compose.setContent { LauncherRoot(host, 0, christmas, frozenSnow = 0L) }
+        compose.setContent { LauncherRoot(host, 0, christmas) }
         compose.waitForIdle()
     }
 
@@ -109,22 +105,6 @@ class ConfigUiTest {
         assertEquals(listOf("launch Gmail"), host.log)
     }
 
-    @Test fun lookChangesApplyAtOnce() {
-        start()
-        settings()
-        tap("Look"); tap("Paper"); tap("Lora")
-        compose.onNodeWithText("Right").performScrollTo().performClick()
-        compose.waitForIdle()
-        val p = host.prefs.value
-        assertEquals(Triple(Theme.Paper, Face.Lora, Align.Right), Triple(p.theme, p.face, p.align))
-        compose.onNodeWithContentDescription("Text size").performScrollTo().performTouchInput { swipe(center, Offset(width - 1f, height / 2f), 200) }
-        compose.waitForIdle()
-        assertEquals(34, host.prefs.value.textSp)
-        compose.onNodeWithText("Reset look").performScrollTo().performClick()
-        compose.waitForIdle()
-        assertEquals(FakeHost.eight, host.prefs.value)
-    }
-
     @Test fun firstAppsAreChosenFromTheEmptyHome() {
         host.update { Prefs() }
         start()
@@ -141,7 +121,7 @@ class ConfigUiTest {
     @Test fun waitingTimeIsChosenDirectly() {
         start()
         settings()
-        tap("15 s")
+        tap("Strictness"); tap("15 s")
         assertEquals(15, host.prefs.value.pauseSeconds)
         assertTrue(host.log.isEmpty())
     }

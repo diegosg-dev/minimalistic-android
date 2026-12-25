@@ -8,14 +8,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
-import app.plain.MainActivity
+import android.widget.Toast
 import app.plain.PauseActivity
+import app.plain.R
 import app.plain.model
 
 /**
@@ -25,15 +27,25 @@ import app.plain.model
 class PlainService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val check = Runnable(::evaluate)
+    private val warn = Runnable {
+        Toast.makeText(this, resources.getQuantityString(R.plurals.minutes_left, 1, 1), Toast.LENGTH_SHORT).show()
+    }
     private var receiver: BroadcastReceiver? = null
 
     override fun onServiceConnected() {
         current = this
+        model.onLimitsChanged = ::evaluate
         if (receiver != null) return
         receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = evaluate()
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_SCREEN_ON) model.catchUp()
+                evaluate()
+            }
         }.also {
-            val filter = IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_SCREEN_ON) }
+            val filter = IntentFilter(Intent.ACTION_USER_PRESENT).apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
             registerReceiver(it, filter)
         }
     }
@@ -69,14 +81,26 @@ class PlainService : AccessibilityService() {
 
     private fun evaluate() {
         handler.removeCallbacks(check)
-        val now = SystemClock.elapsedRealtime()
-        val timed = model.prefs.value.timed
-        model.sessions.remaining(now, timed)?.let { handler.postDelayed(check, it + 20) }
-        if (PauseActivity.visible) return
-        if (!getSystemService(PowerManager::class.java).isInteractive) return
+        handler.removeCallbacks(warn)
         // Unlocking brings us back here.
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
-        model.sessions.prompt(now, timed)?.let { PauseActivity.show(this, it) }
+        if (!getSystemService(PowerManager::class.java).isInteractive ||
+            getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        ) return model.onFront(null, paused = true)
+        if (PauseActivity.visible) return model.onFront(null, paused = true)
+
+        val now = SystemClock.elapsedRealtime()
+        model.settleUsage()
+        val prompt = model.sessions.prompt(now, model.limits())
+        if (prompt != null) {
+            model.onFront(null, paused = true)
+            PauseActivity.show(this, prompt)
+            return
+        }
+        model.onFront(model.sessions.foreground)
+        model.sessions.nextCheck(now, model.limits())?.let { left ->
+            handler.postDelayed(check, left + 20)
+            if (left > WARN_FROM_MS) handler.postDelayed(warn, left - 60_000)
+        }
     }
 
     override fun onInterrupt() = Unit
@@ -92,8 +116,13 @@ class PlainService : AccessibilityService() {
     }
 
     private fun shutDown() {
-        if (current === this) current = null
+        if (current === this) {
+            current = null
+            model.onLimitsChanged = {}
+            model.onFront(null)
+        }
         handler.removeCallbacks(check)
+        handler.removeCallbacks(warn)
         receiver?.let(::unregisterReceiver)
         receiver = null
     }
@@ -105,7 +134,16 @@ class PlainService : AccessibilityService() {
             current?.evaluate()
         }
 
-        fun lockScreen(): Boolean = current?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) ?: false
+        /** Short sessions end without a warning. */
+        private const val WARN_FROM_MS = 100_000L
+
+        val isRunning: Boolean get() = current != null
+
+        /** Android 8 has no way for an app to lock the screen without asking for the PIN afterwards. */
+        val canLock: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+
+        fun lockScreen(): Boolean =
+            canLock && current?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) ?: false
 
         fun openQuickSettings(): Boolean = current?.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) ?: false
 

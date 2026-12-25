@@ -3,18 +3,11 @@ package app.plain.core
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
-@Serializable enum class Theme { Auto, Black, Graphite, Paper }
-@Serializable enum class Face { System, Figtree, Jost, Lora, Mono }
-@Serializable enum class Weight { Light, Regular, Medium }
-@Serializable enum class Align { Left, Center, Right }
-@Serializable enum class Place { Top, Middle, Bottom }
-@Serializable enum class ClockStyle { Ring, Large, Small, Off }
-@Serializable enum class Snow { Off, December, Always }
-
 /** Everything a gesture, tap or corner can do. */
 @Serializable
 enum class Act {
-    None, Search, Apps, App, Notifications, QuickSettings, Lock, Recents, Settings, Clock, Calendar, Phone, Camera;
+    None, Search, Apps, App, Notifications, QuickSettings, Lock, Recents, Settings, Clock, Calendar, Phone, Camera,
+    Torch, Modes, Inbox, Today;
 
     val opensList: Boolean get() = this == Search || this == Apps
 }
@@ -43,27 +36,25 @@ data class Prefs(
     val favourites: List<String> = emptyList(),
     val renamed: Map<String, String> = emptyMap(),
     val hidden: Set<String> = emptySet(),
-    /** Package names that ask "How long?" before opening. */
+    /** The limits that hold right now. Stored flat, so files from older versions still load. */
     val timed: Set<String> = emptySet(),
+    val budgets: Map<String, Int> = emptyMap(),
+    val modes: List<Mode> = emptyList(),
+    val slowToLoosen: Boolean = false,
+    /** Looser limits that were asked for and start at [wantedAt], in wall-clock time. */
+    val wanted: Rules? = null,
+    val wantedAt: Long = 0,
+    /** The mode the user started or stopped by hand. */
+    val run: ModeRun? = null,
+    val quiet: Quiet = Quiet(),
     /** The last choice per package, offered first next time. */
     val lastMinutes: Map<String, Int> = emptyMap(),
     val pauseSeconds: Int = 0,
 
-    val theme: Theme = Theme.Black,
-    val face: Face = Face.System,
-    val weight: Weight = Weight.Regular,
-    val textSp: Int = 22,
-    val spacing: Int = 57,
-    val align: Align = Align.Left,
-    val place: Place = Place.Top,
-    val lowercase: Boolean = false,
-    val clock: ClockStyle = ClockStyle.Ring,
-    val showDate: Boolean = true,
-    val showBattery: Boolean = true,
-    val snow: Snow = Snow.December,
     val statusBar: Boolean = false,
-    val letterIndex: Boolean = true,
     val haptics: Boolean = true,
+    /** A small dot beside home apps with something new. */
+    val dots: Boolean = false,
 
     /** Only what differs from the defaults, by [Trigger] name. */
     val actions: Map<String, Action> = emptyMap(),
@@ -73,13 +64,7 @@ data class Prefs(
     fun withAction(trigger: Trigger, action: Action): Prefs = copy(actions = actions + (trigger.name to action))
 
     /** False when no gesture or corner leads to the app list; home then shows a button for it. */
-    val canReachList: Boolean get() = Trigger.entries.any { action(it).act.opensList && isUsable(it) }
-
-    private fun isUsable(trigger: Trigger) = when (trigger) {
-        Trigger.TapClock -> clock != ClockStyle.Off
-        Trigger.TapDate -> clock != ClockStyle.Off && showDate
-        else -> true
-    }
+    val canReachList: Boolean get() = Trigger.entries.any { action(it).act.opensList }
 
     fun withFavourite(id: String): Prefs = if (id in favourites) this else copy(favourites = favourites + id)
 
@@ -98,20 +83,36 @@ data class Prefs(
         if (id in hidden) copy(hidden = hidden - id)
         else copy(hidden = hidden + id, favourites = favourites - id)
 
-    fun toggledTimed(pkg: String): Prefs = copy(timed = if (pkg in timed) timed - pkg else timed + pkg)
+    val rules: Rules get() = Rules(timed, budgets, pauseSeconds, modes, slowToLoosen)
 
-    /** Back to the original look, keeping apps, gestures and time limits. */
-    fun withDefaultLook(): Prefs = Prefs().let { d ->
-        copy(
-            theme = d.theme, face = d.face, weight = d.weight, textSp = d.textSp, spacing = d.spacing, align = d.align,
-            place = d.place, lowercase = d.lowercase, clock = d.clock, showDate = d.showDate, showBattery = d.showBattery,
-            snow = d.snow, statusBar = d.statusBar, letterIndex = d.letterIndex,
-        )
+    /** What settings show: the limits as the user last chose them, even if they have not started yet. */
+    val chosen: Rules get() = wanted ?: rules
+
+    private fun with(r: Rules) = copy(
+        timed = r.timed, budgets = r.budgets, pauseSeconds = r.pauseSeconds, modes = r.modes, slowToLoosen = r.slowToLoosen,
+    )
+
+    /**
+     * Changes the limits. With [slowToLoosen] on, whatever is stricter starts now and the rest a day
+     * later. The wait only starts over if this change loosens something new.
+     */
+    fun withRules(now: Long, change: (Rules) -> Rules): Prefs {
+        val next = change(chosen)
+        if (!slowToLoosen) return with(next).copy(wanted = null, wantedAt = 0)
+        val strict = rules.strictestWith(next)
+        if (strict == next) return with(next).copy(wanted = null, wantedAt = 0)
+        val looserStill = wanted == null || wanted.strictestWith(next) != next
+        return with(strict).copy(wanted = next, wantedAt = if (looserStill) now + LOOSEN_WAIT_MS else wantedAt)
     }
+
+    /** Starts the looser limits once their time has come. */
+    fun settled(now: Long): Prefs =
+        if (wanted == null || now < wantedAt) this else with(wanted).copy(wanted = null, wantedAt = 0)
+
+    fun withoutWanted(): Prefs = copy(wanted = null, wantedAt = 0)
 
     companion object {
         const val MAX_FAVOURITES = 10
-        val TEXT_RANGE = 16..34
-        val SPACING_RANGE = 40..76
+        const val LOOSEN_WAIT_MS = 24 * 60 * 60_000L
     }
 }

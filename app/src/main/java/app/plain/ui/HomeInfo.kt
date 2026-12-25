@@ -21,7 +21,7 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 @Immutable
-data class HomeInfo(val time: String, val date: String, val battery: Int, val december: Boolean)
+data class HomeInfo(val time: String, val date: String, val battery: Int)
 
 /** Clock and battery, driven by system broadcasts and only while the screen is visible. No polling. */
 @Composable
@@ -67,6 +67,5 @@ private fun readInfo(context: Context, batteryIntent: Intent?, fallback: Int = 1
         time = LocalTime.now().format(DateTimeFormatter.ofPattern(hours, locale)),
         date = formatDate(today, locale, DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM")),
         battery = batteryIntent?.batteryPercent() ?: fallback,
-        december = today.monthValue == 12,
     )
 }

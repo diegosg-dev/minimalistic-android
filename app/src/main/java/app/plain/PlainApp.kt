@@ -16,6 +16,7 @@ class PlainApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         locale = resources.configuration.locales[0]
         model = LauncherModel(this, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
         model.start()

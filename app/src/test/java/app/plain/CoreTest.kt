@@ -2,14 +2,15 @@ package app.plain
 
 import app.plain.core.Act
 import app.plain.core.Action
-import app.plain.core.Align
 import app.plain.core.AppEntry
-import app.plain.core.ClockStyle
-import app.plain.core.Face
+import app.plain.core.Limits
 import app.plain.core.Prefs
 import app.plain.core.Prompt
+import app.plain.core.Rules
 import app.plain.core.SessionTracker
+import app.plain.core.Spent
 import app.plain.core.Trigger
+import app.plain.core.UsageLog
 import app.plain.core.buildCatalog
 import app.plain.core.formatDate
 import app.plain.core.search
@@ -80,7 +81,7 @@ class CoreTest {
         assertEquals("Viernes, 25 de diciembre", formatDate(LocalDate.of(2026, 12, 25), Locale.forLanguageTag("es-ES"), "EEEE, d 'de' MMMM"))
     }
 
-    private val timed = setOf("ig")
+    private val timed = Limits(Rules(timed = setOf("ig")), null)
     private val minute = 60_000L
 
     @Test fun asksOnceThenStaysQuietUntilTimeIsUp() {
@@ -89,7 +90,7 @@ class CoreTest {
         assertEquals(Prompt.Ask("ig"), t.prompt(0, timed))
         t.start("ig", 0, 5)
         assertNull(t.prompt(1, timed))
-        assertEquals(5 * minute - 1, t.remaining(1, timed))
+        assertEquals(5 * minute - 1, t.nextCheck(1, timed))
         assertEquals(Prompt.TimeUp("ig"), t.prompt(5 * minute, timed))
         t.start("ig", 5 * minute, 1)
         assertNull(t.prompt(5 * minute + 1, timed))
@@ -100,7 +101,7 @@ class CoreTest {
         t.onForeground("ig", 0); t.start("ig", 0, 5)
         t.onForeground("home", minute)
         assertNull(t.prompt(6 * minute, timed))
-        assertNull(t.remaining(minute, timed))
+        assertNull(t.nextCheck(minute, timed))
         t.onForeground("ig", 2 * minute)
         assertNull(t.prompt(2 * minute, timed))
         t.onForeground("home", 3 * minute)
@@ -129,14 +130,27 @@ class CoreTest {
         assertFalse(none.canReachList)
         val byDate = none.withAction(Trigger.TapDate, Action(Act.Apps))
         assertTrue(byDate.canReachList)
-        // The date is gone, so tapping it no longer counts.
-        assertFalse(byDate.copy(showDate = false).canReachList)
-        assertFalse(byDate.copy(clock = ClockStyle.Off).canReachList)
     }
 
-    @Test fun resettingTheLookKeepsEverythingElse() {
-        val mine = Prefs(favourites = listOf("a"), timed = setOf("b"), face = Face.Lora, textSp = 30, align = Align.Right)
-            .withAction(Trigger.SwipeUp, Action(Act.Lock))
-        assertEquals(mine.copy(face = Face.System, textSp = 22, align = Align.Left), mine.withDefaultLook())
+    @Test fun timeSpentAddsUpAndForgetsAfterAWeek() {
+        val log = UsageLog()
+        log.onFront("ig", 0, "2026-12-25")
+        log.onFront(null, 8 * minute, "2026-12-25")
+        log.onFront("ig", 30 * minute, "2026-12-25")
+        log.onFront(null, 32 * minute, "2026-12-25")
+        assertEquals(Spent(10 * minute, 10 * minute), log.spent("ig"))
+        assertNull(log.spent("bank"))
+        assertEquals(log.spent("ig"), UsageLog(log.today, log.past).spent("ig"))
+        log.settle(33 * minute, "2026-12-31")
+        assertEquals(Spent(0, 10 * minute), log.spent("ig"))
+        log.settle(34 * minute, "2027-01-01")
+        assertNull(log.spent("ig"))
+    }
+
+    @Test fun timeAcrossMidnightIsSplit() {
+        val log = UsageLog()
+        log.onFront("ig", 0, "2026-12-25")
+        log.onFront(null, 10 * minute, "2026-12-26", sinceMidnight = 4 * minute)
+        assertEquals(Spent(4 * minute, 10 * minute), log.spent("ig"))
     }
 }

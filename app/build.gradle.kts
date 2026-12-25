@@ -23,7 +23,7 @@ android {
         applicationId = providers.gradleProperty("plain.applicationId").get()
         versionCode = providers.gradleProperty("plain.versionCode").get().toInt()
         versionName = providers.gradleProperty("plain.versionName").get()
-        minSdk = 29
+        minSdk = 26
         targetSdk = 36
     }
 
@@ -61,7 +61,7 @@ android {
         isIncludeAndroidResources = true
         all {
             it.maxHeapSize = "1g"
-            it.maxParallelForks = 2
+            it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 3).coerceIn(1, 4)
             it.systemProperty("robolectric.graphicsMode", "NATIVE")
             it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
         }
@@ -91,4 +91,39 @@ dependencies {
     testImplementation(libs.compose.ui.test)
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
+}
+
+// Plain promises that nothing can leave the phone. A library can quietly add permissions, so the
+// finished manifest is compared with this list and anything new has to be added here on purpose.
+val allowedPermissions = setOf(
+    "android.permission.EXPAND_STATUS_BAR",
+    "android.permission.REQUEST_DELETE_PACKAGES",
+    "android.permission.VIBRATE",
+    "android.permission.QUERY_ADVANCED_PROTECTION_MODE",
+    "com.android.alarm.permission.SET_ALARM",
+)
+
+abstract class CheckPrivacy : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val manifest: RegularFileProperty
+
+    @get:Input abstract val allowed: SetProperty<String>
+
+    @TaskAction
+    fun check() {
+        val found = Regex("<uses-permission[^>]*android:name=\"([^\"]+)\"").findAll(manifest.get().asFile.readText())
+            .map { it.groupValues[1] }.filterNot { it.endsWith(".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION") }.toSet()
+        val extra = found - allowed.get()
+        if (extra.isNotEmpty()) throw GradleException("Permissions nobody agreed to: $extra")
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val name = variant.name.replaceFirstChar(Char::uppercase)
+    val check = tasks.register<CheckPrivacy>("check${name}Privacy") {
+        manifest.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST))
+        allowed.set(allowedPermissions)
+    }
+    tasks.matching { it.name == "assemble$name" || it.name == "bundle$name" }.configureEach { dependsOn(check) }
 }

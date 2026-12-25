@@ -1,15 +1,25 @@
 package app.plain
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.ActivityOptions
 import android.app.SearchManager
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.security.advancedprotection.AdvancedProtectionManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -24,9 +34,16 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import app.plain.core.AppEntry
 import app.plain.core.Prefs
+import app.plain.core.Prompt
+import app.plain.core.Rules
+import app.plain.service.Held
 import app.plain.service.PlainService
+import app.plain.service.QuietService
 import app.plain.ui.LauncherHost
 import app.plain.ui.LauncherRoot
+import app.plain.ui.SystemPage
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -37,9 +54,41 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override val prefs get() = model.prefs
     override val catalog get() = model.catalog
+    override val mode get() = model.mode
+    override val waiting get() = model.waiting
+    override val exempt get() = model.exempt
+
+    private var backupDone: ((Boolean) -> Unit)? = null
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) withFile { contentResolver.openOutputStream(uri, "wt")?.use { it.write(model.export().encodeToByteArray()) } != null }
+    }
+    private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) withFile {
+            // A backup is a few kilobytes; anything much larger is some other file.
+            val text = contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(MAX_BACKUP) }
+            text != null && model.import(text.decodeToString())
+        }
+    }
+
+    private fun withFile(work: () -> Boolean) {
+        backupDone?.invoke(runCatching(work).getOrDefault(false))
+        backupDone = null
+    }
+
+    private fun InputStream.readNBytesCompat(max: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) return out.toByteArray()
+            out.write(buffer, 0, n)
+            if (out.size() > max) return null
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        keepUprightOnPhones()
         val clear = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(clear, clear)
         val bars = WindowCompat.getInsetsController(window, window.decorView)
@@ -53,6 +102,20 @@ class MainActivity : ComponentActivity(), LauncherHost {
         setContent { LauncherRoot(this, homePresses) }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Folding and unfolding changes which rule applies.
+        keepUprightOnPhones()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        model.catchUp()
+        QuietService.reconnect(this)
+        // Shortcuts are only visible to the home app, so becoming it can add entries.
+        model.refresh()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) homePresses++
@@ -63,18 +126,60 @@ class MainActivity : ComponentActivity(), LauncherHost {
     override fun showInfo(app: AppEntry) { model.showInfo(app) }
     override fun uninstall(app: AppEntry) { model.uninstall(app) }
 
-    override fun startSession(pkg: String, minutes: Int) {
-        model.startSession(pkg, minutes)
-        PlainService.sessionChanged()
-    }
-
-    override fun sessionRunning(pkg: String) = model.sessions.isRunning(pkg, SystemClock.elapsedRealtime())
+    override fun changeRules(change: (Rules) -> Rules) = model.changeRules(change)
+    override fun promptBefore(pkg: String): Prompt? = model.promptBefore(pkg)
+    override fun useToday(pkg: String) = model.usage.of(pkg)
+    override fun spent(pkg: String) = model.spent(pkg)
+    override fun sessionLeft(pkg: String) = model.sessions.remaining(pkg, SystemClock.elapsedRealtime())
+    override fun startSession(pkg: String, minutes: Int, extra: Boolean) = model.startSession(pkg, minutes, extra)
+    override fun declined(pkg: String) = model.declined(pkg)
+    override fun startMode(id: String, until: Long?) = model.startMode(id, until)
+    override fun endMode() = model.endMode()
+    override fun review() = model.review()
+    override fun clearUsage() = model.clearUsage()
+    override fun shortcuts(app: AppEntry) = model.shortcutsOf(app)
+    override fun unpin(app: AppEntry) = model.unpin(app)
 
     override fun openClock() { model.open(Intent(AlarmClock.ACTION_SHOW_ALARMS)) }
     override fun openPhone() { model.open(Intent(Intent.ACTION_DIAL)) }
     override fun openCamera() { model.open(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }
     override fun openCalendar() {
         model.open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR))
+    }
+
+    private var torchOn = false
+    private val torch = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { if (cameraId == torchCamera) torchOn = enabled }
+    }
+    private val torchCamera by lazy {
+        runCatching {
+            val cameras = getSystemService(CameraManager::class.java)
+            cameras.cameraIdList.firstOrNull { cameras.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+        }.getOrNull()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        runCatching { getSystemService(CameraManager::class.java)?.registerTorchCallback(torch, null) }
+    }
+
+    override fun onStop() {
+        runCatching { getSystemService(CameraManager::class.java)?.unregisterTorchCallback(torch) }
+        super.onStop()
+    }
+
+    override fun toggleTorch() {
+        val camera = torchCamera ?: return
+        // The camera app may be using the light.
+        runCatching { getSystemService(CameraManager::class.java).setTorchMode(camera, !torchOn) }
+    }
+
+    override fun openSystem(page: SystemPage) {
+        if (!model.open(Intent(page.action))) model.open(Intent(Settings.ACTION_SETTINGS))
+    }
+
+    override fun openBatterySettings() {
+        if (!model.open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) showOwnInfo()
     }
 
     override fun searchWeb(query: String) {
@@ -99,9 +204,14 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun lockScreen() = PlainService.lockScreen()
 
-    override fun isDefaultHome() = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_HOME)
+    override fun isDefaultHome(): Boolean =
+        if (Build.VERSION.SDK_INT >= 29) getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_HOME)
+        else packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo?.packageName == packageName
 
     override fun requestDefaultHome() {
+        if (Build.VERSION.SDK_INT < 29) return openHomeSettings()
         runCatching {
             askForRole.launch(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_HOME))
         }.onFailure { openHomeSettings() }
@@ -114,4 +224,58 @@ class MainActivity : ComponentActivity(), LauncherHost {
     override fun showOwnInfo() {
         model.open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
+
+    override fun isQuietAllowed() = QuietService.isEnabled(this)
+
+    override fun openQuietAccess() {
+        val mine = ComponentName(this, QuietService::class.java).flattenToString()
+        val direct = Build.VERSION.SDK_INT >= 30 && model.open(
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, mine),
+        )
+        if (!direct) model.open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+
+    override fun held() = QuietService.heldNow()
+
+    override fun openHeld(item: Held) {
+        val options = if (Build.VERSION.SDK_INT >= 34) ActivityOptions.makeBasic()
+            .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle() else null
+        runCatching { item.open?.send(this, 0, null, null, null, null, options) }
+    }
+
+    override fun dotsChanged() = QuietService.dotsChanged()
+
+    override fun isProtected(): Boolean = Build.VERSION.SDK_INT >= 36 && runCatching {
+        getSystemService(AdvancedProtectionManager::class.java).isAdvancedProtectionEnabled
+    }.getOrDefault(false)
+
+    override fun saveBackup(done: (Boolean) -> Unit) {
+        backupDone = done
+        runCatching { saveFile.launch("plain-backup.json") }.onFailure { withFile { false } }
+    }
+
+    override fun restoreBackup(done: (Boolean) -> Unit) {
+        backupDone = done
+        runCatching { openFile.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }.onFailure { withFile { false } }
+    }
+
+    override fun report() = CrashLog.report(this)
+
+    override fun shareReport() {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report())
+        model.open(Intent.createChooser(send, null))
+    }
+
+    private companion object {
+        const val MAX_BACKUP = 1_000_000
+    }
+}
+
+/** Phones stay upright; tablets and unfolded phones turn freely. */
+@SuppressLint("SourceLockedOrientationActivity")
+fun Activity.keepUprightOnPhones() {
+    val wanted = if (resources.configuration.smallestScreenWidthDp < 600) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    if (requestedOrientation != wanted) requestedOrientation = wanted
 }
