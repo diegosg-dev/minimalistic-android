@@ -57,12 +57,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -139,18 +146,21 @@ fun HomePane(
                 size = 15.sp, color = Ink.dim,
             )
         }
+        val window = LocalWindowInfo.current.containerSize
+        val wide = window.width > window.height
         val apps: @Composable (Modifier) -> Unit = { modifier ->
             BoxWithConstraints(modifier) {
-                if (favourites.isEmpty()) {
-                    EmptyHome(Modifier.align(Alignment.Center)) { act.chooseApps() }
-                } else {
-                    val pitch = min(Grid.row, maxHeight / favourites.size)
-                    Favourites(favourites, pitch, act, status, waiting)
+                val height = maxHeight
+                // Another mode is another home: one fades into the other. Anything else changes in place.
+                AnimatedContent(
+                    mode to favourites, contentKey = { it.first }, label = "home",
+                    transitionSpec = { fadeIn(tween(260, delayMillis = 90)) togetherWith fadeOut(tween(140)) },
+                ) { (_, apps) ->
+                    if (apps.isEmpty()) Box(Modifier.fillMaxWidth().height(height), Alignment.Center) { EmptyHome(Modifier) { act.chooseApps() } }
+                    else Box(Modifier.fillMaxWidth().height(height), if (wide) Alignment.Center else Alignment.TopCenter) { Favourites(apps, min(Grid.row, height / apps.size), act, status, waiting) }
                 }
             }
         }
-        val window = LocalWindowInfo.current.containerSize
-        val wide = window.width > window.height
         Column(Modifier.fillMaxSize().sidePadding().navigationBarsPadding()) {
             if (wide) Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) { clock() }
@@ -175,14 +185,18 @@ fun HomePane(
     }
 }
 
+/** The first thing anyone sees of Plain. */
 @Composable
 private fun EmptyHome(modifier: Modifier, onChoose: () -> Unit) {
-    Column(modifier.padding(horizontal = Grid.edge), horizontalAlignment = Alignment.CenterHorizontally) {
-        PillButton(stringResource(R.string.choose_home_apps), onClick = onChoose)
+    Column(modifier.fillMaxWidth().padding(horizontal = Grid.edge)) {
+        Label(stringResource(R.string.welcome_title), size = 28.sp, weight = FontWeight.Light, maxLines = 4, lineHeight = 35.sp)
         Label(
-            stringResource(R.string.hint_empty_home), Modifier.padding(top = 18.dp),
-            size = 15.sp, color = Ink.dim, maxLines = 4, lineHeight = 22.sp,
-            align = TextAlign.Center,
+            stringResource(R.string.welcome_body), Modifier.padding(top = 14.dp), size = Type.note, color = Ink.dim, maxLines = 4, lineHeight = 22.sp,
+        )
+        PillButton(stringResource(R.string.choose_home_apps), Modifier.fillMaxWidth().padding(top = 28.dp), onClick = onChoose)
+        Label(
+            stringResource(R.string.hint_empty_home), Modifier.fillMaxWidth().padding(top = 18.dp), size = 14.sp, color = Ink.dim,
+            align = TextAlign.Center, maxLines = 2,
         )
     }
 }
@@ -211,14 +225,38 @@ private fun Corner(trigger: Trigger, prefs: Prefs, appName: (String) -> String?,
 @Composable
 internal fun Clock(info: HomeInfo, onTrigger: (Trigger) -> Unit) {
     val spoken = "${info.time}. ${stringResource(R.string.battery, info.battery)}"
-    Box(Modifier.fillMaxWidth().padding(top = 64.dp, bottom = 10.dp), Alignment.Center) {
-        Ring(info.battery / 100f) {
-            Label(info.time, Modifier.quietClick { onTrigger(Trigger.TapClock) }.semantics { contentDescription = spoken }, size = 42.sp, tabular = true)
+    val window = LocalWindowInfo.current.containerDpSize
+    // On a short screen the apps need the room more than the clock does.
+    val short = window.height < 640.dp && window.height > window.width
+    // The digits are large already, so they keep their size whatever the phone's font size.
+    val digits = with(LocalDensity.current) { (if (short) 40.dp else 50.dp).toSp() }
+    // The date grows with the phone's font size, as far as the longest one still fits the ring.
+    val dateSize = with(LocalDensity.current) { minOf(13.sp.toDp(), if (short) 15.dp else 18.dp).toSp() }
+    Box(Modifier.fillMaxWidth().padding(top = if (short) 36.dp else 56.dp, bottom = if (short) 8.dp else 14.dp), Alignment.Center) {
+        Ring(info.battery / 100f, diameter = if (short) 148.dp else Grid.ring) {
+            // One minute melts into the next.
+            AnimatedContent(
+                info.time, Modifier.quietClick { onTrigger(Trigger.TapClock) }.semantics { contentDescription = spoken },
+                transitionSpec = { fadeIn(tween(500)) togetherWith fadeOut(tween(500)) }, contentAlignment = Alignment.Center, label = "time",
+            ) { Label(it, size = digits, weight = FontWeight.Light) }
             Label(
-                info.date, Modifier.quietClick { onTrigger(Trigger.TapDate) }.padding(top = 1.dp).widthIn(max = 142.dp),
-                size = 13.sp, align = TextAlign.Center, maxLines = 2,
+                info.date, Modifier.quietClick { onTrigger(Trigger.TapDate) }.widthIn(max = if (short) 122.dp else 148.dp),
+                size = dateSize, color = Ink.dim, align = TextAlign.Center, maxLines = 2,
             )
+            if (info.alarm != null) NextAlarm(info.alarm) { onTrigger(Trigger.TapClock) }
         }
+    }
+}
+
+@Composable
+private fun NextAlarm(time: String, onClick: () -> Unit) {
+    val spoken = stringResource(R.string.next_alarm, time)
+    Row(
+        Modifier.padding(top = 8.dp).quietClick(onClick = onClick).clearAndSetSemantics { contentDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(R.drawable.ic_alarm), null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Ink.dim))
+        Label(time, Modifier.padding(start = 4.dp), size = 12.sp, color = Ink.dim)
     }
 }
 
@@ -231,7 +269,7 @@ fun Ring(fraction: Float?, modifier: Modifier = Modifier, diameter: Dp = Grid.ri
     val sweep = if (animated) eased else fraction ?: 0f
     Box(modifier.size(diameter), Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val w = 2.dp.toPx()
+            val w = 1.5.dp.toPx()
             val topLeft = Offset(w / 2, w / 2)
             val area = Size(size.width - w, size.height - w)
             drawArc(line, 0f, 360f, false, topLeft, area, style = Stroke(w))
@@ -420,7 +458,11 @@ private fun BoxScope.Favourites(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Label(item.name, Modifier.weight(1f, fill = false), size = textSize)
                         if (item.entry.work) Label(stringResource(R.string.work), Modifier.padding(start = 10.dp), size = 13.sp, color = Ink.dim)
-                        if (item.entry.pkg in waiting) {
+                        item.inside?.let { inside ->
+                            val count = pluralStringResource(R.plurals.apps, inside.size, inside.size)
+                            Chevron(Modifier.padding(start = 12.dp).semantics { contentDescription = count })
+                        }
+                        if (item.entry.pkg in waiting || item.inside?.any { it.entry.pkg in waiting } == true) {
                             val ink = Ink.dim
                             val label = stringResource(R.string.something_new)
                             Canvas(Modifier.padding(start = 10.dp).size(6.dp).semantics { contentDescription = label }) { drawCircle(ink) }

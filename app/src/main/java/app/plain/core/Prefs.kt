@@ -29,11 +29,21 @@ enum class Trigger(val default: Act) {
     RightCorner(Act.Camera),
 }
 
+/** A word on home that holds more apps. */
+@Immutable
+@Serializable
+data class Folder(val key: String, val name: String, val apps: List<String> = emptyList()) {
+    /** A folder takes a place on home like any app does. It has no package, so nothing can mistake it for one. */
+    val entry: AppEntry get() = AppEntry(pkg = "", cls = key, user = 0, label = name)
+    val id: String get() = entry.id
+}
+
 @Immutable
 @Serializable
 data class Prefs(
     /** App ids, top to bottom. */
     val favourites: List<String> = emptyList(),
+    val folders: List<Folder> = emptyList(),
     val renamed: Map<String, String> = emptyMap(),
     val hidden: Set<String> = emptySet(),
     /** The limits that hold right now. Stored flat, so files from older versions still load. */
@@ -69,6 +79,22 @@ data class Prefs(
     fun withFavourite(id: String): Prefs = if (id in favourites) this else copy(favourites = favourites + id)
 
     fun withoutFavourite(id: String): Prefs = copy(favourites = favourites - id)
+
+    fun folder(id: String): Folder? = folders.firstOrNull { it.id == id }
+
+    fun withFolder(folder: Folder): Prefs = copy(folders = folders + folder).withFavourite(folder.id)
+
+    fun withoutFolder(id: String): Prefs = copy(folders = folders.filterNot { it.id == id }).withoutFavourite(id)
+
+    fun changedFolder(id: String, change: (Folder) -> Folder): Prefs =
+        copy(folders = folders.map { if (it.id == id) change(it) else it })
+
+    /** An app that goes into a folder leaves its own place on home. */
+    fun toggledInFolder(id: String, app: String): Prefs {
+        val inside = app in folder(id)?.apps.orEmpty()
+        val next = changedFolder(id) { it.copy(apps = if (inside) it.apps - app else it.apps + app) }
+        return if (inside) next else next.withoutFavourite(app)
+    }
 
     /** [visible] is the new order of what is on screen; ids of missing apps keep their place at the end. */
     fun reordered(visible: List<String>): Prefs =
@@ -113,6 +139,7 @@ data class Prefs(
 
     companion object {
         const val MAX_FAVOURITES = 10
+        const val MAX_IN_FOLDER = 12
         const val LOOSEN_WAIT_MS = 24 * 60 * 60_000L
     }
 }

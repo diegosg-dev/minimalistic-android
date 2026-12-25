@@ -26,6 +26,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.unit.em
+import app.plain.R
 import androidx.compose.ui.unit.sp
 import app.plain.core.Prefs
 
@@ -35,13 +41,15 @@ object Ink {
     val text = Color.White
     val dim = Color(0xFF8E8E93)
     val line = Color(0xFF2A2A2C)
+    /** Filled shapes that should stay behind the words. */
+    val soft = Color(0xFF45454A)
     val panel = Color(0xFF111112)
 }
 
 /** Margins shared by every screen. */
 object Grid {
     val edge = 24.dp
-    val ring = 172.dp
+    val ring = 188.dp
     /** From one app name on home to the next. */
     val row = 57.dp
     val listRow = 52.dp
@@ -73,8 +81,17 @@ private object NoHaptics : HapticFeedback {
     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }
 
-fun textStyle(size: TextUnit, color: Color = Ink.text, weight: FontWeight = FontWeight.Normal) =
-    TextStyle(color = color, fontSize = size, fontWeight = weight)
+@OptIn(ExperimentalTextApi::class)
+private val figtree = FontFamily(
+    listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Medium).map {
+        Font(R.font.figtree, it, variationSettings = FontVariation.Settings(FontVariation.weight(it.weight)))
+    },
+)
+
+/** One typeface everywhere. Large words sit a little closer together, as they would in print. */
+fun textStyle(size: TextUnit, color: Color = Ink.text, weight: FontWeight = FontWeight.Normal) = TextStyle(
+    color = color, fontSize = size, fontWeight = weight, fontFamily = figtree, letterSpacing = if (size.value >= 20f) (-0.01).em else 0.em,
+)
 
 @Composable
 fun Label(

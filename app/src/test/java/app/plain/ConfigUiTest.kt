@@ -5,6 +5,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -116,6 +120,34 @@ class ConfigUiTest {
         // The closed list holds a second "Booking"; the first is on home.
         compose.onAllNodesWithText("Booking")[0].performClick()
         assertEquals(listOf("launch Booking"), host.log)
+    }
+
+    @Test fun aFolderIsMadeFilledOpenedAndRemoved() {
+        start()
+        settings()
+        tap("Apps on home"); tap("New folder")
+        compose.onNode(hasSetTextAction() and hasContentDescription("New folder")).performTextInput("Travel")
+        tap("Save")
+        // Straight on to what goes in it. An app that was on home moves inside.
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Uber"))
+        tap("Uber")
+        val folder = host.prefs.value.folders.single()
+        assertEquals("Travel", folder.name)
+        assertEquals(FakeHost.ids("Uber"), folder.apps)
+        assertEquals(FakeHost.eight.favourites - folder.apps + folder.id, host.prefs.value.favourites)
+
+        repeat(3) { compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle() }
+        tap("Travel")
+        compose.onNode(hasText("Uber") and hasClickAction()).performClick()
+        assertEquals(listOf("launch Uber"), host.log)
+
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Travel").performTouchInput { longClick() }
+        compose.waitForIdle()
+        tap("Remove folder")
+        assertTrue(host.prefs.value.folders.isEmpty())
+        assertEquals(7, host.prefs.value.favourites.size)
     }
 
     @Test fun waitingTimeIsChosenDirectly() {

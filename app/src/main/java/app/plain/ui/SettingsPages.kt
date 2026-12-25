@@ -15,6 +15,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -158,12 +162,19 @@ fun ActionPage(trigger: Trigger, prefs: Prefs, catalog: Catalog, onSet: (Action)
 // ---- Lists of apps ----
 
 @Composable
-fun ListPage(title: String, onBack: () -> Unit, note: String? = null, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+fun ListPage(title: String, onBack: () -> Unit, note: String? = null, onDone: (() -> Unit)? = null, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(Modifier.fillMaxSize().background(Ink.back).sidePadding().readable()) {
         PageTop(title, onBack)
         if (note != null) Label(note, Modifier.padding(horizontal = Grid.edge).padding(top = 16.dp, bottom = 8.dp), size = 15.sp, color = Ink.dim, maxLines = 6, lineHeight = 22.sp)
-        LazyColumn(Modifier.fillMaxSize().fadingEdges(12.dp), contentPadding = PaddingValues(top = 8.dp, bottom = bottom + 40.dp), content = content)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().fadingEdges(12.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = if (onDone == null) bottom + 40.dp else 24.dp), content = content,
+        )
+        if (onDone != null) PillButton(
+            stringResource(R.string.done),
+            Modifier.fillMaxWidth().padding(horizontal = Grid.edge).padding(top = 8.dp, bottom = bottom + 16.dp), onClick = onDone,
+        )
     }
 }
 
@@ -174,17 +185,30 @@ fun PickAppPage(trigger: Trigger, apps: List<AppItem>, chosen: String?, onPick: 
     }
 
 @Composable
-fun HomeAppsPage(prefs: Prefs, catalog: Catalog, onToggle: (AppItem) -> Unit, onBack: () -> Unit) {
+fun HomeAppsPage(
+    prefs: Prefs, catalog: Catalog, onToggle: (AppItem) -> Unit, onFolder: (AppItem) -> Unit, onNewFolder: () -> Unit, onBack: () -> Unit,
+) {
+    // The first time there is no page to go back to, only a home to arrive at.
+    val first = remember { prefs.favourites.isEmpty() }
     // Not what home shows now: a mode may be showing its own apps.
     val chosen = prefs.favourites.filter { catalog.find(it) != null }.toSet()
     // Yours first. Decided once, so rows never move under the finger.
-    val first = remember { chosen }
-    val apps = remember(catalog) { catalog.apps.sortedBy { it.id !in first } }
+    val before = remember { chosen }
+    val apps = remember(catalog) { catalog.apps.sortedBy { it.id !in before } }
     val full = chosen.size >= Prefs.MAX_FAVOURITES
     ListPage(
         stringResource(R.string.home_apps), onBack,
         "${stringResource(R.string.count_of, chosen.size, Prefs.MAX_FAVOURITES)}. ${stringResource(R.string.reorder_hint)}",
+        onDone = if (first) onBack else null,
     ) {
+        if (!first) {
+            items(catalog.folders, key = { it.id }) { folder ->
+                val size = folder.inside.orEmpty().size
+                NavRow(folder.name, pluralStringResource(R.plurals.apps, size, size)) { onFolder(folder) }
+            }
+            if (!full) item(key = "new") { ActionRow(stringResource(R.string.new_folder), onClick = onNewFolder) }
+            item(key = "line") { Hairline(Modifier.padding(horizontal = Grid.edge, vertical = 10.dp)) }
+        }
         items(apps, key = { it.id }) { app ->
             val on = app.id in chosen
             PickRow(app.name, on, enabled = on || !full) { onToggle(app) }
@@ -229,4 +253,16 @@ fun AboutPage(onBack: () -> Unit) = ScrollPage(stringResource(R.string.about), o
         stringResource(R.string.about_body), Modifier.padding(horizontal = Grid.edge).padding(top = 10.dp),
         size = Type.note, color = Ink.dim, maxLines = 12, lineHeight = 22.sp,
     )
+    Section(stringResource(R.string.typeface))
+    var shown by remember { mutableStateOf(false) }
+    val assets = LocalContext.current.assets
+    NavRow("Figtree", "OFL 1.1") { shown = !shown }
+    if (shown) Label(
+        remember { unwrap(assets.open("licenses/figtree-OFL.txt").bufferedReader().use { it.readText() }) },
+        Modifier.padding(horizontal = Grid.edge, vertical = 8.dp), size = 13.sp, color = Ink.dim, maxLines = Int.MAX_VALUE, lineHeight = 19.sp,
+    )
 }
+
+/** The licence file is wrapped for a terminal; let the screen decide where lines end. */
+private fun unwrap(text: String) = text.replace("\r", "").lines().filterNot { it.isNotEmpty() && it.all { c -> c == '-' } }
+    .joinToString("\n").split(Regex("\n\\s*\n")).joinToString("\n\n") { it.trim().replace(Regex("\\s*\n\\s*"), " ") }

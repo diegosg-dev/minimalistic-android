@@ -184,14 +184,18 @@ private fun Line(label: String, value: String?, note: String?, arrow: Boolean, o
             if (note != null) Label(note, Modifier.padding(top = 4.dp), size = 14.sp, color = dim, maxLines = 8, lineHeight = 20.sp)
         }
         if (value != null) Label(value, Modifier.padding(start = 16.dp).widthIn(max = 150.dp), size = Type.note, color = dim)
-        if (arrow) Canvas(Modifier.padding(start = 12.dp).size(6.dp, 10.dp)) {
-            val w = 1.5.dp.toPx()
-            // The round end stays inside the margin.
-            val tip = size.width - w / 2
-            drawLine(dim, Offset(w / 2, 0f), Offset(tip, size.height / 2), w, StrokeCap.Round)
-            drawLine(dim, Offset(tip, size.height / 2), Offset(w / 2, size.height), w, StrokeCap.Round)
-        }
+        if (arrow) Chevron(Modifier.padding(start = 12.dp))
     }
+}
+
+/** Leads to more. */
+@Composable
+fun Chevron(modifier: Modifier = Modifier) = Canvas(modifier.size(6.dp, 10.dp)) {
+    val w = 1.5.dp.toPx()
+    // The round end stays inside the margin.
+    val tip = size.width - w / 2
+    drawLine(Ink.dim, Offset(w / 2, 0f), Offset(tip, size.height / 2), w, StrokeCap.Round)
+    drawLine(Ink.dim, Offset(tip, size.height / 2), Offset(w / 2, size.height), w, StrokeCap.Round)
 }
 
 @Composable

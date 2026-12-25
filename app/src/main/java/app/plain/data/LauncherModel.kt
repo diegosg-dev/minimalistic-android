@@ -169,7 +169,7 @@ class LauncherModel(
             _mode.value = activeMode(new.modes, new.run, wallNow())
             scheduleModeChange()
         }
-        if (new.favourites != old.favourites || new.renamed != old.renamed || new.hidden != old.hidden ||
+        if (new.favourites != old.favourites || new.folders != old.folders || new.renamed != old.renamed || new.hidden != old.hidden ||
             _mode.value?.mode?.home != modeBefore?.mode?.home
         ) {
             _catalog.value = build()

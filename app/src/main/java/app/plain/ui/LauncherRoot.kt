@@ -47,6 +47,7 @@ import app.plain.core.AppEntry
 import app.plain.core.AppItem
 import app.plain.core.Arrival
 import app.plain.core.Catalog
+import app.plain.core.Folder
 import app.plain.core.Mode
 import app.plain.core.Prefs
 import app.plain.core.Prompt
@@ -137,12 +138,17 @@ private sealed interface Layer {
     data class ModeEdit(val id: String) : Page { override val depth = 3 }
     data class PickApp(val trigger: Trigger) : Page { override val depth = 4 }
     data class ModeApps(val id: String, val field: ModeField) : Page { override val depth = 4 }
+    data class FolderApps(val id: String) : Page { override val depth = 4 }
     data object Access : Page { override val depth = 5 }
     data object QuietAccess : Page { override val depth = 5 }
     /** Not a data class: asking again is always a new prompt, with a new wait. */
     class Ask(val app: AppItem, val prompt: Prompt, val use: AppDay) : Panel
     data class Menu(val app: AppItem, val shortcuts: List<AppEntry>) : Panel
     data class Rename(val app: AppItem) : Panel
+    data class OpenFolder(val id: String) : Panel
+    data class FolderOptions(val id: String) : Panel
+    /** Without an [id] this is a new folder. */
+    data class FolderName(val id: String?) : Panel
     data class LimitsOf(val app: AppItem) : Panel
     data object Modes : Panel
     data class ModeName(val id: String) : Panel
@@ -206,6 +212,7 @@ fun LauncherRoot(
     }
 
     fun open(app: AppItem) {
+        if (app.inside != null) { layers.add(Layer.OpenFolder(app.id)); return }
         val prompt = host.promptBefore(app.entry.pkg)
         if (prompt == null) host.launch(app.entry) else layers.add(Layer.Ask(app, prompt, host.useToday(app.entry.pkg)))
     }
@@ -234,7 +241,7 @@ fun LauncherRoot(
         }
     }
 
-    fun options(app: AppItem) { layers.add(Layer.Menu(app, host.shortcuts(app.entry))) }
+    fun options(app: AppItem) { layers.add(if (app.inside != null) Layer.FolderOptions(app.id) else Layer.Menu(app, host.shortcuts(app.entry))) }
 
     fun perform(trigger: Trigger) {
         val action = prefs.action(trigger)
@@ -366,7 +373,7 @@ fun LauncherRoot(
                         SettingsTarget.HomeApps -> HomeAppsPage(
                             prefs, catalog,
                             { app -> host.update { if (app.id in it.favourites) it.withoutFavourite(app.id) else it.withFavourite(app.id) } },
-                            ::back,
+                            onFolder = { layers.add(Layer.FolderApps(it.id)) }, onNewFolder = { layers.add(Layer.FolderName(null)) }, ::back,
                         )
                         SettingsTarget.Limits -> LimitsPage(prefs, catalog, host.exempt, { layers.add(Layer.LimitsOf(it)) }, keepStrict, ::back)
                         SettingsTarget.Modes -> ModesPage(
@@ -414,6 +421,12 @@ fun LauncherRoot(
                         SettingsTarget.About -> AboutPage(::back)
                         SettingsTarget.DefaultHome, SettingsTarget.Access -> Unit
                     }
+                    is Layer.FolderApps -> prefs.folder(shown.id)?.let { folder ->
+                        PickAppsPage(
+                            folder.name, null, catalog.apps, { it.id in folder.apps }, folder.apps.size < Prefs.MAX_IN_FOLDER,
+                            { app -> host.update { it.toggledInFolder(folder.id, app.id) } }, ::back,
+                        )
+                    }
                     is Layer.ActionFor -> ActionPage(
                         shown.trigger, prefs, catalog, { setAction(shown.trigger, it) }, { layers.add(Layer.PickApp(shown.trigger)) }, ::back,
                     )
@@ -444,7 +457,7 @@ fun LauncherRoot(
                     }
                     is Layer.ModeApps -> prefs.chosen.mode(shown.id)?.let { edited ->
                         if (shown.field == ModeField.Home) PickAppsPage(
-                            stringResource(R.string.home_apps), stringResource(R.string.mode_home_note), catalog.apps,
+                            stringResource(R.string.home_apps), stringResource(R.string.mode_home_note), catalog.folders + catalog.apps,
                             { it.id in edited.home }, edited.home.size < Prefs.MAX_FAVOURITES,
                             { app -> changeMode(shown.id) { m -> m.copy(home = if (app.id in m.home) m.home - app.id else m.home + app.id) } }, ::back,
                         ) else PickAppsPage(
@@ -495,6 +508,31 @@ fun LauncherRoot(
                     is Layer.Rename -> RenameForm(stringResource(R.string.rename), panel.app.name, panel.app.entry.label) { name ->
                         host.update { it.renamed(panel.app.id, name, panel.app.entry.label) }
                         layers.remove(panel)
+                    }
+                    is Layer.OpenFolder -> catalog.find(panel.id)?.let { folder ->
+                        FolderCard(folder, ::open, ::options, onChoose = { layers.remove(panel); layers.add(Layer.FolderApps(panel.id)) })
+                    }
+                    is Layer.FolderOptions -> catalog.find(panel.id)?.let { folder ->
+                        FolderMenu(
+                            folder,
+                            onChoose = { layers.remove(panel); layers.add(Layer.FolderApps(panel.id)) },
+                            onRename = { layers.remove(panel); layers.add(Layer.FolderName(panel.id)) },
+                            onRemove = { layers.remove(panel); host.update { it.withoutFolder(panel.id) } },
+                        )
+                    }
+                    is Layer.FolderName -> {
+                        val name = panel.id?.let { prefs.folder(it)?.name }.orEmpty()
+                        RenameForm(stringResource(if (panel.id == null) R.string.new_folder else R.string.rename), name, name) { typed ->
+                            layers.remove(panel)
+                            val chosen = typed.trim()
+                            if (chosen.isEmpty()) return@RenameForm
+                            if (panel.id != null) host.update { p -> p.changedFolder(panel.id) { it.copy(name = chosen) } }
+                            else {
+                                val folder = Folder("f${System.currentTimeMillis()}", chosen)
+                                host.update { it.withFolder(folder) }
+                                layers.add(Layer.FolderApps(folder.id))
+                            }
+                        }
                     }
                     is Layer.LimitsOf -> LimitForm(panel.app, prefs, changeLimits)
                     Layer.Modes -> ModeSheet(

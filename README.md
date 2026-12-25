@@ -8,6 +8,7 @@ ring, your apps as words, and a say in when apps and notifications may interrupt
 - **Time limits.** "How long?" before the apps that eat your time, and minutes a day for each of them.
 - **Modes.** Work, Evening, Sleep or your own: other apps on home, some apps closed, notifications held. By hand or on a schedule.
 - **Quiet deliveries.** Notifications can wait and arrive together. Calls, alarms, navigation and sign-in codes always get through.
+- **Folders.** A few apps behind one word on home. They open as a small card.
 - **Leaving is the easy part.** The bright button always closes; more time is small and dim.
 - **Private by construction.** No internet permission, no screen reading, no accounts. The build fails if a library adds a permission.
 - **Fast and small.** The app list is cached, so the first frame is complete. No polling anywhere. Kotlin and Compose foundation only.
@@ -66,4 +67,4 @@ The source is public to read, but this is **not open source**. It is under the
 
 For any other use, open an issue to ask for permission. Code contributions are not being accepted for now.
 
-Not covered by this license: the Gradle wrapper (Apache License 2.0).
+Not covered by this license: the Figtree typeface ([SIL Open Font License 1.1](app/src/main/assets/licenses/figtree-OFL.txt)) and the Gradle wrapper (Apache License 2.0).

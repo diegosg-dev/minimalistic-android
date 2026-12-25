@@ -290,4 +290,13 @@
         <item quantity="many">%1$d veces al día</item>
         <item quantity="other">%1$d veces al día</item>
     </plurals>
+    <string name="new_folder">Carpeta nueva</string>
+    <string name="choose_apps">Elegir apps</string>
+    <string name="remove_folder">Quitar carpeta</string>
+    <string name="empty_folder">Aquí todavía no hay nada.</string>
+    <string name="done">Listo</string>
+    <string name="welcome_title">Empieza con las apps que de verdad usas.</string>
+    <string name="welcome_body">Hasta diez. Las demás, deslizando hacia arriba.</string>
+    <string name="next_alarm">Próxima alarma %1$s</string>
+    <string name="typeface">Tipografía</string>
 </resources>

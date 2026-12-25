@@ -21,9 +21,9 @@ data class AppEntry(
     val id: String get() = if (shortcut == null) "$pkg/$cls@$user" else "$pkg/#$shortcut@$user"
 }
 
-/** An app as the user sees it, with everything search needs already computed. */
+/** An app as the user sees it, with everything search needs already computed. A folder has something [inside]. */
 @Immutable
-class AppItem(val entry: AppEntry, val name: String) {
+class AppItem(val entry: AppEntry, val name: String, val inside: List<AppItem>? = null) {
     val id: String = entry.id
     internal val key: String = normalize(name)
     internal val words: List<String> = key.split(' ', '-', '.', '_', ':', '/').filter { it.isNotEmpty() }
@@ -40,8 +40,9 @@ class Catalog(
     val hidden: List<AppItem>,
     /** Every app including hidden ones, for the settings pickers. */
     val all: List<AppItem>,
+    val folders: List<AppItem> = emptyList(),
 ) {
-    private val byId = all.associateBy { it.id }
+    private val byId = (all + folders).associateBy { it.id }
 
     fun find(id: String?): AppItem? = byId[id]
 
@@ -78,11 +79,14 @@ fun buildCatalog(
         .map { it.first }
     val byId = all.associateBy { it.id }
     val (hidden, visible) = all.partition { it.id in prefs.hidden }
+    val folders = prefs.folders.map { AppItem(it.entry, it.name, it.apps.mapNotNull(byId::get)) }
+    val foldersById = folders.associateBy { it.id }
     return Catalog(
         apps = visible,
-        favourites = home.mapNotNull(byId::get),
+        favourites = home.mapNotNull { byId[it] ?: foldersById[it] },
         hidden = hidden,
         all = all,
+        folders = folders,
     )
 }
 

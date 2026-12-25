@@ -3,6 +3,7 @@ package app.plain
 import app.plain.core.Act
 import app.plain.core.Action
 import app.plain.core.AppEntry
+import app.plain.core.Folder
 import app.plain.core.Limits
 import app.plain.core.Prefs
 import app.plain.core.Prompt
@@ -130,6 +131,25 @@ class CoreTest {
         assertFalse(none.canReachList)
         val byDate = none.withAction(Trigger.TapDate, Action(Act.Apps))
         assertTrue(byDate.canReachList)
+    }
+
+    @Test fun foldersHoldAppsAndTakeOnePlaceOnHome() {
+        val mail = entry("Gmail"); val chat = entry("Slack")
+        var p = Prefs(favourites = listOf(mail.id, chat.id)).withFolder(Folder("f1", "Work"))
+        val id = p.folders.single().id
+        p = p.toggledInFolder(id, mail.id).toggledInFolder(id, "gone/app@0")
+        assertEquals(listOf(chat.id, id), p.favourites)
+
+        val catalog = buildCatalog(listOf(mail, chat), p)
+        assertEquals(listOf("Slack", "Work"), catalog.favourites.map { it.name })
+        // An app that was uninstalled is left out, and a folder is never mistaken for an app.
+        assertEquals(listOf("Gmail"), catalog.find(id)?.inside?.map { it.name })
+        assertEquals(2, catalog.packages.size)
+
+        assertEquals("Office", p.changedFolder(id) { it.copy(name = "Office") }.folder(id)?.name)
+        val without = p.withoutFolder(id)
+        assertTrue(without.folders.isEmpty())
+        assertEquals(listOf(chat.id), without.favourites)
     }
 
     @Test fun timeSpentAddsUpAndForgetsAfterAWeek() {

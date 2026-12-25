@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Density
 import app.plain.core.ActiveMode
 import app.plain.core.AppDay
 import app.plain.core.Day
+import app.plain.core.Folder
 import app.plain.core.Mode
 import app.plain.core.Prefs
 import app.plain.core.Prompt
@@ -58,6 +59,15 @@ class ScreenshotTest {
     private fun shot(name: String) = compose.onRoot().captureRoboImage("src/test/screenshots/$name.png")
 
     @Test fun home() { start(); shot("home") }
+    private fun withFolder() = host.update { p ->
+        val folder = Folder("travel", "Travel")
+        val apps = FakeHost.ids("Uber", "Google Maps", "Booking", "Waze")
+        apps.fold(p.withoutFavourite(FakeHost.ids("Files").single()).withFolder(folder)) { q, app -> q.toggledInFolder(folder.id, app) }
+    }
+    @Test fun homeWithFolderAndAlarm() { withFolder(); start(christmas.copy(alarm = "7:00")); shot("home-folder") }
+    @Test fun folder() { withFolder(); start(); tap("Travel"); shot("folder") }
+    @Test fun homeAppsWithFolder() { withFolder(); start(); settings(); tap("Apps on home"); shot("home-apps") }
+    @Test fun firstApps() { host.update { Prefs() }; start(); tap("Choose your apps"); tap("Calendar"); tap("Clock"); shot("first-apps") }
     @Test fun list() { start(); openList(); shot("list") }
     @Test fun searching() {
         start(); openList()
@@ -115,7 +125,6 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Jump to letter").performTouchInput { down(Offset(width / 2f, height * .73f)) }
         compose.waitForIdle(); shot("letters")
     }
-    @Test fun homeApps() { start(); settings(); tap("Apps on home"); shot("home-apps") }
     @Test fun about() { start(); settings(); compose.onNodeWithText("About").performScrollTo(); tap("About"); shot("about") }
     private fun settings() {
         compose.onRoot().performTouchInput { longClick(Offset(width * .85f, height * .6f)) }; compose.waitForIdle()

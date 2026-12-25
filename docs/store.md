@@ -8,7 +8,7 @@ Drafts. Nothing here has been submitted.
 
 **Full description:**
 
-Plain is a home screen without icons, badges or feeds. Your apps are words. The rest is up to you.
+Plain is a home screen without icons, badges or feeds. Your apps are words, and a few of them can share a folder. The rest is up to you.
 
 HOW LONG?
 Choose the apps that eat your time. Plain asks how long before they open, and tells you when time is up. Leaving is always the big button. You can also give an app a number of minutes a day.

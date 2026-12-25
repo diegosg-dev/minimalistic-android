@@ -169,20 +169,21 @@ fun TodayPage(review: Review, catalog: Catalog, counting: Boolean, keepsToday: B
 private fun Week(review: Review) {
     val most = review.days.maxOf { it.ms }.coerceAtLeast(1)
     val text = Ink.text
-    val line = Ink.dim
+    val line = Ink.soft
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     Row(
-        Modifier.padding(top = 18.dp).widthIn(max = 420.dp).fillMaxWidth().clearAndSetSemantics { },
+        Modifier.padding(top = 24.dp).widthIn(max = 420.dp).fillMaxWidth().clearAndSetSemantics { },
         Arrangement.spacedBy(10.dp), Alignment.Bottom,
     ) {
         review.days.forEachIndexed { i, day ->
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.fillMaxWidth().height(72.dp)) {
+                Box(Modifier.fillMaxWidth().height(84.dp)) {
                     Canvas(Modifier.matchParentSize()) {
-                        val h = (size.height * day.ms / most).coerceAtLeast(2.dp.toPx())
+                        val bar = 10.dp.toPx()
+                        val h = (size.height * day.ms / most).coerceAtLeast(bar)
                         drawRoundRect(
                             if (i == review.days.lastIndex) text else line,
-                            Offset(0f, size.height - h), Size(size.width, h), CornerRadius(3.dp.toPx()),
+                            Offset((size.width - bar) / 2, size.height - h), Size(bar, h), CornerRadius(bar / 2),
                         )
                     }
                 }

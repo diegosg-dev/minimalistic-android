@@ -13,13 +13,13 @@ One promise: **you decide when your phone gets your attention.** Everything serv
 | Looser limits can wait a day | built |
 | Today and the last seven days, counted on the phone | built |
 | App shortcuts, "Add to home screen", phone settings in search, torch | built |
+| Folders on home, and the next alarm under the date | built |
 | Backup and restore to a file | built |
 | Android 8 and later, tablets, foldables, English and Spanish | built |
 | Two weeks of daily use on real Samsung, Pixel and Xiaomi phones | open |
 
 ## 1.1: what daily use asks for first
 
-- Folders in the app list
 - More languages: Portuguese, German, French
 - Grey screen as part of a mode (Android 15 and later)
 - Work profile apps in modes
