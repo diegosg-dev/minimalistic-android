@@ -57,8 +57,10 @@ class UsageLog(today: Day = Day(), past: List<Day> = emptyList()) {
         val afterMidnight = if (rolled) minOf(ms, sinceMidnight) else 0
         add(ms - afterMidnight)
         if (rolled) {
-            if (today.date.isNotEmpty() && today.apps.isNotEmpty()) past = (past + today).takeLast(KEEP)
-            today = Day(date)
+            val ended = if (today.date.isNotEmpty() && today.apps.isNotEmpty()) past + today else past
+            // Travelling west or changing the date can bring back a day that had ended. It goes on where it stopped.
+            today = ended.firstOrNull { it.date == date } ?: Day(date)
+            past = ended.filter { it.date != date }.takeLast(KEEP)
             add(afterMidnight)
         }
         return rolled

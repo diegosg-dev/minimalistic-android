@@ -49,7 +49,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Everything the launcher knows. Lives as long as the process; main thread only.
@@ -77,7 +79,7 @@ class LauncherModel(
 
     private var entries: List<AppEntry> = appsFile.read().orEmpty()
 
-    private val _prefs = MutableStateFlow((prefsFile.read() ?: Prefs()).settled(wallNow()))
+    private val _prefs = MutableStateFlow((prefsFile.read()?.checked() ?: Prefs()).settled(wallNow()))
     val prefs: StateFlow<Prefs> = _prefs.asStateFlow()
 
     private val _catalog = MutableStateFlow(build())
@@ -104,7 +106,8 @@ class LauncherModel(
     val usageDay: StateFlow<Day> = _usageDay.asStateFlow()
 
     /** Always open, whatever the limits say: without these a phone could not be used or put right. */
-    val exempt: Set<String> by lazy { findExempt() }
+    val exempt: Set<String> get() = foundExempt ?: findExempt().also { foundExempt = it }
+    private var foundExempt: Set<String>? = null
 
     /** Told whenever limits or sessions change, so that the app in front is looked at again. */
     var onLimitsChanged: () -> Unit = {}
@@ -113,6 +116,8 @@ class LauncherModel(
     val sessions = SessionTracker(sessionsFile.read()?.takeIf { it.boot == boot }?.endsAt.orEmpty())
 
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
+    private var listedAt = 0L
+    private var listedFor: Any? = null
 
     fun start() {
         launcherApps.registerCallback(
@@ -127,7 +132,12 @@ class LauncherModel(
         )
         scope.launch {
             for (request in refreshes) {
+                val source = appSource()
+                // Another phone app may have been chosen since.
+                foundExempt = withContext(Dispatchers.Default) { findExempt() }
                 val fresh = withContext(Dispatchers.Default) { queryApps() } ?: continue
+                listedAt = SystemClock.elapsedRealtime()
+                listedFor = source
                 if (fresh == entries) continue
                 entries = fresh
                 appsFile.save(fresh)
@@ -141,6 +151,16 @@ class LauncherModel(
     fun refresh() {
         refreshes.trySend(Unit)
     }
+
+    /**
+     * For every return to home. Android tells us when an app comes or goes, so reading every name again
+     * is only worth it if there is a new profile, shortcuts became visible, or it has been a while.
+     */
+    fun refreshIfStale() {
+        if (listedFor == null || listedFor != appSource() || SystemClock.elapsedRealtime() - listedAt > STALE_MS) refresh()
+    }
+
+    private fun appSource(): Any = runCatching { launcherApps.hasShortcutHostPermission() to launcherApps.profiles }.getOrDefault(Unit)
 
     fun rebuildForLocale() {
         _catalog.value = build()
@@ -336,7 +356,10 @@ class LauncherModel(
     /** False if [text] is not a Plain backup. Limits that are slow to loosen stay that way. */
     fun import(text: String): Boolean {
         val read = try {
-            backupJson.decodeFromString(Prefs.serializer(), text)
+            val json = backupJson.parseToJsonElement(text) as? JsonObject ?: return false
+            // Everything has a default, so any other JSON file would pass for a backup and wipe the setup.
+            if (Prefs.serializer().descriptor.elementNames.none { it in json }) return false
+            backupJson.decodeFromJsonElement(Prefs.serializer(), json).checked()
         } catch (_: IllegalArgumentException) {
             return false
         }
@@ -363,6 +386,7 @@ class LauncherModel(
     }
 
     private companion object {
-        val backupJson = Json { ignoreUnknownKeys = true; coerceInputValues = true; prettyPrint = true }
+        const val STALE_MS = 10 * 60_000L
+        val backupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true; prettyPrint = true }
     }
 }

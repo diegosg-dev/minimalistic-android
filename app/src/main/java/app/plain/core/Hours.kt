@@ -50,6 +50,9 @@ data class Hours(
         for (day in days) for (m in 0 until length) week[((day - 1) * DAY + start + m) % week.size] = true
     }
 
+    /** Fit to be shown and counted with, whatever a file said. */
+    fun checked() = copy(days = days.filterTo(LinkedHashSet()) { it in EVERY_DAY }, start = start.mod(DAY), end = end.mod(DAY))
+
     private fun LocalDate.runs() = dayOfWeek.value in days
     private fun LocalDate.at(minute: Int) = atStartOfDay().plusMinutes(minute.toLong())
 

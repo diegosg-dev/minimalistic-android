@@ -1,11 +1,19 @@
 package app.plain
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Intent
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.BadParcelableException
+import android.os.Bundle
+import android.os.Parcel
+import android.os.Parcelable
+import android.os.Process
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.core.app.ApplicationProvider
 import app.plain.core.Feed
@@ -23,7 +31,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
+import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers
 
 /** The real service, fed the window events Android sends. */
 @RunWith(RobolectricTestRunner::class)
@@ -265,6 +275,107 @@ class ServiceTest {
         val intent = shown()
         assertEquals("closed", intent?.getStringExtra("kind"))
         assertEquals(-1, intent?.getIntExtra("until", 0))
+    }
+
+    /** Many apps open a second screen by themselves a moment after the first, right over the question. */
+    @Test fun anAppThatComesBackOverTheQuestionIsAskedAgain() {
+        val pause = Robolectric.buildActivity(PauseActivity::class.java, Intent().putExtra("pkg", insta).putExtra("kind", "ask")).setup()
+        try {
+            window(insta)
+            assertNull("the question is still in front", shown())
+            pause.pause()
+            window(insta)
+            assertPrompt(timeUp = false)
+        } finally {
+            pause.stop().destroy()
+        }
+    }
+
+    /** Any app can post a notification, so a broken one must not take the home screen down. Newer Android versions unpack it more carefully. */
+    @Config(sdk = [31])
+    @Test fun aBrokenNotificationDoesNotCrashPlain() {
+        app.model.update { it.copy(dots = true, quiet = it.quiet.copy(on = true)) }
+        val listener = Robolectric.buildService(QuietService::class.java).create()
+        try {
+            listener.get().onListenerConnected()
+            val notification = Notification()
+            notification.extras = broken()
+            @Suppress("DEPRECATION")
+            val sbn = StatusBarNotification("com.bad", "com.bad", 1, null, 10_001, 0, 0, notification, Process.myUserHandle(), 0)
+            listener.get().onNotificationPosted(sbn, noRanking())
+            assertEquals("", QuietService.note(sbn).title)
+        } finally {
+            listener.get().onListenerDisconnected()
+            listener.destroy()
+        }
+    }
+
+    private fun noRanking() = ReflectionHelpers.callConstructor(
+        NotificationListenerService.RankingMap::class.java,
+        ReflectionHelpers.ClassParameter.from(
+            Array<NotificationListenerService.Ranking>::class.java, emptyArray<NotificationListenerService.Ranking>(),
+        ),
+    )
+
+    @Test fun dotsFollowWhatComesAndGoes() {
+        val listener = Robolectric.buildService(QuietService::class.java).create()
+        @Suppress("DEPRECATION")
+        fun from(pkg: String, id: Int, flags: Int = 0) =
+            StatusBarNotification(pkg, pkg, id, null, 10_001, 0, 0, Notification().also { it.flags = flags }, Process.myUserHandle(), 0)
+        fun post(sbn: StatusBarNotification) = listener.get().onNotificationPosted(sbn, noRanking())
+        try {
+            listener.get().onListenerConnected()
+            post(from("com.mail", 1))
+            assertEquals("dots are off", emptySet<String>(), app.model.waiting.value)
+            app.model.update { it.copy(dots = true) }
+            ShadowLooper.idleMainLooper()
+            post(from("com.mail", 1))
+            post(from("com.mail", 2))
+            post(from("com.music", 3, Notification.FLAG_ONGOING_EVENT))
+            post(from("com.chat", 4, Notification.FLAG_GROUP_SUMMARY))
+            assertEquals(setOf("com.mail"), app.model.waiting.value)
+            listener.get().onNotificationRemoved(from("com.mail", 1))
+            assertEquals(setOf("com.mail"), app.model.waiting.value)
+            listener.get().onNotificationRemoved(from("com.mail", 2))
+            assertEquals(emptySet<String>(), app.model.waiting.value)
+            post(from("com.mail", 5))
+            app.model.update { it.copy(dots = false) }
+            ShadowLooper.idleMainLooper()
+            assertEquals(emptySet<String>(), app.model.waiting.value)
+        } finally {
+            listener.get().onListenerDisconnected()
+            listener.destroy()
+        }
+    }
+
+    @Test fun nonsenseSentToTheAddPageJustClosesIt() {
+        val intent = Intent("android.content.pm.action.CONFIRM_PIN_SHORTCUT").putExtra("android.content.pm.extra.PIN_ITEM_REQUEST", "nonsense")
+        for (sent in listOf(intent, Intent())) {
+            val page = Robolectric.buildActivity(PinActivity::class.java, sent).create()
+            assertEquals(true, page.get().isFinishing)
+            page.destroy()
+        }
+    }
+
+    /** As it arrives from another process: packed, and with something inside that cannot be unpacked. */
+    private fun broken(): Bundle {
+        val parcel = Parcel.obtain()
+        parcel.writeBundle(Bundle().apply { putParcelable(Notification.EXTRA_TITLE, Unreadable()) })
+        parcel.setDataPosition(0)
+        return parcel.readBundle(javaClass.classLoader)!!
+    }
+
+    class Unreadable : Parcelable {
+        override fun describeContents() = 0
+        override fun writeToParcel(dest: Parcel, flags: Int) = Unit
+
+        companion object {
+            @Suppress("unused")
+            @JvmField val CREATOR = object : Parcelable.Creator<Unreadable> {
+                override fun createFromParcel(source: Parcel): Unreadable = throw BadParcelableException("made to fail")
+                override fun newArray(size: Int) = arrayOfNulls<Unreadable>(size)
+            }
+        }
     }
 
     /** Android limits the service to these apps, so the two lists must agree. */

@@ -173,4 +173,27 @@ class CoreTest {
         log.onFront(null, 10 * minute, "2026-12-26", sinceMidnight = 4 * minute)
         assertEquals(Spent(4 * minute, 10 * minute), log.spent("ig"))
     }
+
+    /** Flying west, or changing the date, can bring back a day that already ended. */
+    @Test fun aDayThatComesBackKeepsItsTime() {
+        val log = UsageLog()
+        log.onFront("ig", 0, "2026-12-25")
+        log.onFront(null, 10 * minute, "2026-12-25")
+        log.onFront("ig", 11 * minute, "2026-12-26")
+        log.onFront(null, 13 * minute, "2026-12-26")
+        log.settle(14 * minute, "2026-12-25")
+        assertEquals(10, log.of("ig").minutes)
+        assertEquals(listOf("2026-12-26"), log.past.map { it.date })
+        log.settle(15 * minute, "2026-12-26")
+        assertEquals(2, log.of("ig").minutes)
+        assertEquals(listOf("2026-12-25"), log.past.map { it.date })
+    }
+
+    /** Asked for while the phone's date was wrong, looser limits would otherwise stay away for years. */
+    @Test fun aWrongClockCannotPostponeLooserLimitsForEver() {
+        val asked = Prefs(slowToLoosen = true, budgets = mapOf("ig" to 5)).withRules(1_000 * Prefs.LOOSEN_WAIT_MS) { it.withBudget("ig", null) }
+        val back = asked.settled(0)
+        assertEquals(Prefs.LOOSEN_WAIT_MS, back.wantedAt)
+        assertTrue(back.settled(Prefs.LOOSEN_WAIT_MS).budgets.isEmpty())
+    }
 }

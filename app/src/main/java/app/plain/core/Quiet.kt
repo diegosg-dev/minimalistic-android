@@ -21,6 +21,9 @@ data class Quiet(
 ) {
     fun arrival(pkg: String): Arrival = apps[pkg] ?: others
 
+    /** Fit to be shown and counted with, whatever a file said. */
+    fun checked() = copy(times = times.map { it.mod(DAY_MINUTES) }.distinct().sorted())
+
     fun withArrival(pkg: String, arrival: Arrival): Quiet =
         copy(apps = if (arrival == others) apps - pkg else apps + (pkg to arrival))
 }

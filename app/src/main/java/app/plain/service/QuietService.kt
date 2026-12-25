@@ -11,6 +11,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
@@ -92,11 +93,11 @@ class QuietService : NotificationListenerService() {
                 model.prefs.map { p -> p.quiet.on }
                     .distinctUntilChanged().collect(::hold)
             }
+            it.launch { model.prefs.map { p -> p.dots }.distinctUntilChanged().collect { recountDots() } }
             it.launch {
                 model.prefs.map { p -> p.quiet }.distinctUntilChanged().collect { release() }
             }
         }
-        updateDots()
     }
 
     override fun onListenerDisconnected() {
@@ -106,6 +107,7 @@ class QuietService : NotificationListenerService() {
         attempt { getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(playersChanged) }
         unwatch()
         if (current === this) current = null
+        waiting.clear()
         model.waiting.value = emptySet()
     }
 
@@ -113,7 +115,8 @@ class QuietService : NotificationListenerService() {
     private fun hold(on: Boolean) {
         holding = on
         attempt { requestListenerHints(if (on) HINT_HOST_DISABLE_NOTIFICATION_EFFECTS else 0) }
-        // What is already in the shade was seen; only new arrivals are held.
+        // What is already in the shade was seen; only new arrivals are held or heard.
+        if (on) attempt { activeNotifications.orEmpty().forEach { remember(it.key) } }
     }
 
     /** Gives back what the current choices would no longer hold: snoozing again moves the return forward. */
@@ -127,11 +130,11 @@ class QuietService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification, ranking: RankingMap) {
-        updateDots()
+        countDot(sbn)
+        model.held -= sbn.key.hashCode()
         if (!holding || sbn.packageName == packageName) return
         val quiet = model.prefs.value.quiet
         val now = LocalDateTime.now()
-        model.held -= sbn.key.hashCode()
         when (val verdict = judge(note(sbn), quiet, now)) {
             Verdict.Pass -> if (!sbn.isGroupSummary()) alert(sbn, ranking, quiet.on && delivering(quiet.times, now))
             Verdict.Drop -> attempt { cancelNotification(sbn.key) }
@@ -146,7 +149,7 @@ class QuietService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         seen.remove(sbn.key)
-        updateDots()
+        if (waiting.remove(sbn.key) != null) showDots()
     }
 
     private val seen = LinkedHashSet<String>()
@@ -191,19 +194,30 @@ class QuietService : NotificationListenerService() {
         }
     }
 
-    private fun updateDots() {
-        if (!model.prefs.value.dots) {
-            if (model.waiting.value.isNotEmpty()) model.waiting.value = emptySet()
-            return
+    /**
+     * The app behind each notification that earns a dot, by key. Kept up to date one at a time: asking
+     * Android for all of them copies every text and picture, and a download posts several a second.
+     */
+    private val waiting = HashMap<String, String>()
+
+    private fun recountDots() {
+        waiting.clear()
+        if (model.prefs.value.dots) attempt {
+            activeNotifications.orEmpty().filter { it.earnsDot() }.forEach { waiting[it.key] = it.packageName }
         }
-        attempt {
-            model.waiting.value = activeNotifications.orEmpty()
-                .filter { it.isClearable && !it.isGroupSummary() }.mapTo(HashSet()) { it.packageName }
-        }
+        showDots()
     }
 
+    private fun countDot(sbn: StatusBarNotification) {
+        if (!model.prefs.value.dots) return
+        if (sbn.earnsDot()) waiting[sbn.key] = sbn.packageName else waiting.remove(sbn.key)
+        showDots()
+    }
+
+    private fun showDots() { model.waiting.value = waiting.values.toSet() }
+
     private fun held(): List<Held> = try {
-        snoozedNotifications.orEmpty().filter { !it.isGroupSummary() }.sortedByDescending { it.postTime }.map {
+        snoozedNotifications.orEmpty().filter { !it.isGroupSummary() }.distinctBy { it.key }.sortedByDescending { it.postTime }.map {
             val note = note(it)
             Held(it.key, it.packageName, note.title, note.text, it.postTime, it.notification.contentIntent)
         }
@@ -242,7 +256,7 @@ class QuietService : NotificationListenerService() {
 
         fun heldNow(): List<Held> = current?.held().orEmpty()
 
-        fun dotsChanged() { current?.updateDots() }
+        fun dotsChanged() { current?.recountDots() }
 
         fun isEnabled(context: Context): Boolean =
             context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
@@ -279,15 +293,25 @@ class QuietService : NotificationListenerService() {
 
         private fun StatusBarNotification.isGroupSummary() = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
 
+        private fun StatusBarNotification.earnsDot() = isClearable && !isGroupSummary()
+
+        /** Android 12 and older throw when an app has put something in here that only it can unpack. */
+        private fun <T> Notification.extra(read: Bundle.() -> T): T? = try {
+            extras.read()
+        } catch (e: RuntimeException) {
+            Log.w("Plain", "Unreadable notification", e)
+            null
+        }
+
         fun note(sbn: StatusBarNotification): Note {
             val n = sbn.notification
-            val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-            val text = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))
-                ?.toString().orEmpty()
+            val title = n.extra { getCharSequence(Notification.EXTRA_TITLE) }?.toString().orEmpty()
+            val text = n.extra { getCharSequence(Notification.EXTRA_BIG_TEXT) ?: getCharSequence(Notification.EXTRA_TEXT) }?.toString().orEmpty()
             return Note(
                 pkg = sbn.packageName, title = title, text = text,
                 urgent = !sbn.isClearable || n.category in urgentCategories || n.fullScreenIntent != null ||
-                    n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) || n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) ||
+                    // One that cannot be read passes; holding back something that matters would be worse.
+                    n.extra { containsKey(Notification.EXTRA_MEDIA_SESSION) || getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) } != false ||
                     sbn.packageName in systemSources,
                 redacted = Build.VERSION.SDK_INT >= 35 && redactedText.let { it != null && it == text },
                 summary = sbn.isGroupSummary(),

@@ -135,7 +135,7 @@ class SessionTracker(saved: Map<String, Long> = emptyMap()) {
     }
 
     private companion object {
-        const val MAX_BREAK_MS = 30 * 60_000L
+        const val MAX_BREAK_MS = Rules.MAX_BREAK * 60_000L
     }
 }
 

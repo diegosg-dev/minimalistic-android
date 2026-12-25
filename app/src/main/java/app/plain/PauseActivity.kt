@@ -70,6 +70,18 @@ class PauseActivity : ComponentActivity() {
         visible = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        visible = true
+    }
+
+    // Already here, not in onStop: that can come seconds after another app has taken the screen, and
+    // until then the service would take that app for one that is still covered.
+    override fun onPause() {
+        visible = false
+        super.onPause()
+    }
+
     override fun onStop() {
         visible = false
         super.onStop()
@@ -96,6 +108,7 @@ class PauseActivity : ComponentActivity() {
         private const val KIND = "kind"
         private const val UNTIL = "until"
 
+        /** Whether the question is in front of everything else. */
         var visible = false
             private set
 

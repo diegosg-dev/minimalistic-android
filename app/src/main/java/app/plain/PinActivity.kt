@@ -30,9 +30,14 @@ import app.plain.ui.readable
 class PinActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val request = getSystemService(LauncherApps::class.java).getPinItemRequest(intent)
-            ?.takeIf { it.isValid && it.requestType == LauncherApps.PinItemRequest.REQUEST_TYPE_SHORTCUT }
+        // Any app can open this page with anything in it, so what cannot be read is as good as nothing.
+        val request = runCatching {
+            getSystemService(LauncherApps::class.java).getPinItemRequest(intent)
+                ?.takeIf { it.isValid && it.requestType == LauncherApps.PinItemRequest.REQUEST_TYPE_SHORTCUT }
+        }.getOrNull()
         val info = request?.shortcutInfo ?: return finish()
+        // Nor may another app draw over it to have its shortcut added by a misled tap.
+        window.decorView.filterTouchesWhenObscured = true
         keepUprightOnPhones()
         enableEdgeToEdge()
         setContent {

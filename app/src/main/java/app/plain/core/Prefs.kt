@@ -136,9 +136,23 @@ data class Prefs(
         return with(strict).copy(wanted = next, wantedAt = if (looserStill) now + LOOSEN_WAIT_MS else wantedAt)
     }
 
-    /** Starts the looser limits once their time has come. */
-    fun settled(now: Long): Prefs =
-        if (wanted == null || now < wantedAt) this else with(wanted).copy(wanted = null, wantedAt = 0)
+    /** Starts the looser limits once their time has come. The wait is never longer than a day, even if the clock was wrong. */
+    fun settled(now: Long): Prefs = when {
+        wanted == null -> this
+        now >= wantedAt -> with(wanted).copy(wanted = null, wantedAt = 0)
+        else -> copy(wantedAt = minOf(wantedAt, now + LOOSEN_WAIT_MS))
+    }
+
+    /**
+     * What came from a file, made safe to use. Home is what everything else on the phone is reached from,
+     * so nothing in a damaged or edited file may be able to crash it.
+     */
+    fun checked(): Prefs = with(rules.checked()).copy(
+        favourites = favourites.distinct(),
+        folders = folders.distinctBy { it.id }.map { it.copy(apps = it.apps.distinct()) },
+        wanted = wanted?.checked(),
+        quiet = quiet.checked(),
+    )
 
     fun withoutWanted(): Prefs = copy(wanted = null, wantedAt = 0)
 

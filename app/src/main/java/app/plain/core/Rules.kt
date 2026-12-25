@@ -37,7 +37,23 @@ data class Rules(
     /** Everything any of these rules touches. */
     val limited: Set<String> get() = timed + budgets.keys + waits.keys + hours.flatMap { it.apps }
 
+    /** Fit to be shown and counted with, whatever a file said. A typo in one must not shut an app for years. */
+    fun checked(): Rules = copy(
+        budgets = budgets.mapValues { it.value.coerceIn(0, Hours.DAY) },
+        pauseSeconds = pauseSeconds.coerceIn(0, MAX_WAIT),
+        breaks = breaks.mapValues { it.value.coerceIn(0, MAX_BREAK) },
+        waits = waits.mapValues { it.value.coerceIn(0, MAX_WAIT) },
+        hours = hours.map { it.checked() }.distinctBy { it.key },
+    )
+
     fun toggledTimed(pkg: String): Rules = copy(timed = if (pkg in timed) timed - pkg else timed + pkg)
+
+    companion object {
+        /** Seconds. */
+        const val MAX_WAIT = 60
+        /** Minutes. */
+        const val MAX_BREAK = 30
+    }
 }
 
 /** The stricter of the two in every respect; what holds while a looser [wanted] is still waiting. */

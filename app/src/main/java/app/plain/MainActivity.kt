@@ -31,11 +31,15 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import app.plain.core.Act
 import app.plain.core.AppEntry
 import app.plain.core.Prefs
 import app.plain.core.Prompt
 import app.plain.core.Rules
+import app.plain.core.Trigger
 import app.plain.service.Held
 import app.plain.service.PlainService
 import app.plain.service.QuietService
@@ -45,9 +49,13 @@ import app.plain.ui.LauncherRoot
 import app.plain.ui.SystemPage
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity(), LauncherHost {
     private var homePresses by mutableIntStateOf(0)
@@ -61,18 +69,24 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     private var backupDone: ((Boolean) -> Unit)? = null
     private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) withFile { contentResolver.openOutputStream(uri, "wt")?.use { it.write(model.export().encodeToByteArray()) } != null }
+        if (uri != null) lifecycleScope.launch {
+            val text = model.export()
+            finished(onDisk { contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.encodeToByteArray()) } != null } == true)
+        }
     }
     private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) withFile {
+        if (uri != null) lifecycleScope.launch {
             // A backup is a few kilobytes; anything much larger is some other file.
-            val text = contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(MAX_BACKUP) }
-            text != null && model.import(text.decodeToString())
+            val text = onDisk { contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(MAX_BACKUP) } }
+            finished(text != null && runCatching { model.import(text.decodeToString()) }.getOrDefault(false))
         }
     }
 
-    private fun withFile(work: () -> Boolean) {
-        backupDone?.invoke(runCatching(work).getOrDefault(false))
+    /** The file can be in an online folder, and waiting for one must not freeze home. Null if anything goes wrong. */
+    private suspend fun <T> onDisk(work: () -> T?): T? = withContext(Dispatchers.IO) { runCatching(work).getOrNull() }
+
+    private fun finished(ok: Boolean) {
+        backupDone?.invoke(ok)
         backupDone = null
     }
 
@@ -100,6 +114,14 @@ class MainActivity : ComponentActivity(), LauncherHost {
                 else bars.hide(WindowInsetsCompat.Type.statusBars())
             }
         }
+        lifecycleScope.launch {
+            // Listening to the light wakes the camera service, so only for those who have it on a gesture.
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                prefs.map { p -> Trigger.entries.any { p.action(it).act == Act.Torch } }.distinctUntilChanged().collectLatest { used ->
+                    if (used) followTorch()
+                }
+            }
+        }
         setContent { LauncherRoot(this, homePresses) }
     }
 
@@ -114,7 +136,7 @@ class MainActivity : ComponentActivity(), LauncherHost {
         model.catchUp()
         QuietService.reconnect(this)
         // Shortcuts are only visible to the home app, so becoming it can add entries.
-        model.refresh()
+        model.refreshIfStale()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -157,14 +179,14 @@ class MainActivity : ComponentActivity(), LauncherHost {
         }.getOrNull()
     }
 
-    override fun onStart() {
-        super.onStart()
-        runCatching { getSystemService(CameraManager::class.java)?.registerTorchCallback(torch, null) }
-    }
-
-    override fun onStop() {
-        runCatching { getSystemService(CameraManager::class.java)?.unregisterTorchCallback(torch) }
-        super.onStop()
+    private suspend fun followTorch() {
+        val cameras = getSystemService(CameraManager::class.java) ?: return
+        try {
+            runCatching { cameras.registerTorchCallback(torch, null) }
+            awaitCancellation()
+        } finally {
+            runCatching { cameras.unregisterTorchCallback(torch) }
+        }
     }
 
     override fun toggleTorch() {
@@ -259,12 +281,12 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun saveBackup(done: (Boolean) -> Unit) {
         backupDone = done
-        runCatching { saveFile.launch("plain-backup.json") }.onFailure { withFile { false } }
+        runCatching { saveFile.launch("plain-backup.json") }.onFailure { finished(false) }
     }
 
     override fun restoreBackup(done: (Boolean) -> Unit) {
         backupDone = done
-        runCatching { openFile.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }.onFailure { withFile { false } }
+        runCatching { openFile.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }.onFailure { finished(false) }
     }
 
     override fun report() = CrashLog.report(this)

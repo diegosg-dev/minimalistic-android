@@ -6,7 +6,7 @@
 
 What Plain keeps, only on your phone:
 
-- **Your settings:** apps on home, names, limits and gestures. Android's own backup may include them in your Google account, if you have that switched on. You can also save them to a file yourself.
+- **Your settings:** apps on home, names, limits and gestures. Android's own backup may include them in your Google account, if you have that switched on and Android can encrypt them with your screen lock. You can also save them to a file yourself.
 - **Time spent:** which app was in front, for how long and how often it was opened, for up to five weeks. This is never part of a backup. Settings > Today > Clear history deletes it.
 - **The last crash:** a technical report. It leaves the phone only if you share it yourself.
 

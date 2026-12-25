@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -25,10 +26,22 @@ class ShortsService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (Feed.inApp(event.packageName?.toString()) != null) look()
+        if (Feed.inApp(event.packageName?.toString()) == null) return
+        // Looking makes the app search its whole window, and a playing video changes that several times a second.
+        val wait = lookedAt + LOOK_GAP_MS - SystemClock.uptimeMillis()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || wait <= 0) look()
+        else {
+            handler.removeCallbacks(looking)
+            handler.postDelayed(looking, wait)
+        }
     }
 
+    private val looking = Runnable(::look)
+    private var lookedAt = -LOOK_GAP_MS
+
     private fun look() {
+        handler.removeCallbacks(looking)
+        lookedAt = SystemClock.uptimeMillis()
         val root = rootInActiveWindow ?: return
         // Something else is in front, such as Plain's own question: nothing to learn here.
         val feed = Feed.inApp(root.packageName?.toString()) ?: return
@@ -47,7 +60,8 @@ class ShortsService : AccessibilityService() {
     private fun back() {
         leaving = true
         // Once Plain's question is out of the way, Back belongs to the app again.
-        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_BACK) }, 400)
+        // [showing] is forgotten if another app has come to the front, and that one must not be sent back.
+        handler.postDelayed({ if (showing != null) performGlobalAction(GLOBAL_ACTION_BACK) }, 400)
         handler.postDelayed({
             look()
             if (showing != null) {
@@ -80,6 +94,8 @@ class ShortsService : AccessibilityService() {
     }
 
     companion object {
+        private const val LOOK_GAP_MS = 1_000L
+
         private var current: ShortsService? = null
         private var showing: Feed? = null
 

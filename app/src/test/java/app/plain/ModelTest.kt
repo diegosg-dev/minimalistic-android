@@ -37,15 +37,32 @@ class ModelTest {
 
     @Test fun otherFilesAreRefusedAndChangeNothing() {
         model.update { it.copy(statusBar = true) }
-        for (text in listOf("", "hello", "[1,2]", "{\"favourites\":7}")) assertFalse(text, model.import(text))
+        for (text in listOf("", "hello", "[1,2]", "{}", "{\"name\":\"other\",\"version\":1}", "{\"favourites\":7}")) assertFalse(text, model.import(text))
         assertTrue(model.prefs.value.statusBar)
     }
 
     @Test fun aBackupIsNoWayAroundSlowLimits() {
         model.changeRules { it.copy(slowToLoosen = true).withBudget("com.b", 5) }
-        assertTrue(model.import("{}"))
+        assertTrue(model.import("""{"favourites":[]}"""))
         assertEquals(5, model.prefs.value.rules.budgets["com.b"])
         assertNull(model.prefs.value.chosen.budgets["com.b"])
+    }
+
+    /** Each of these would crash the page that shows it, or the home screen itself. */
+    @Test fun aDamagedBackupIsPutRight() {
+        val text = """{"favourites":["a","a"],"folders":[{"key":"f","name":"A","apps":["x","x"]},{"key":"f","name":"B"}],
+            "hours":[{"key":"h","days":[0,1,9],"start":-5,"end":99999},{"key":"h"}],
+            "quiet":{"times":[1200,-60,480,480]},"pauseSeconds":99999,"waits":{"a":99999},"breaks":{"a":99999},"budgets":{"a":-3}}"""
+        assertTrue(model.import(text))
+        val p = model.prefs.value
+        assertEquals(listOf("a"), p.favourites)
+        assertEquals(listOf("x"), p.folders.single().apps)
+        val hours = p.hours.single()
+        assertEquals(setOf(1), hours.days)
+        assertTrue(hours.start in 0 until 1440 && hours.end in 0 until 1440)
+        assertEquals(listOf(480, 1200, 1380), p.quiet.times)
+        assertTrue(p.pauseSeconds <= 60 && p.waits.getValue("a") <= 60 && p.breaks.getValue("a") <= 30)
+        assertTrue(p.budgets.values.all { it >= 0 })
     }
 
     @Test fun oldModeSettingsDoNotOverrideHomeOrBlockApps() {
