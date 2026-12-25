@@ -1,0 +1,72 @@
+package app.plain.ui
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.text.format.DateFormat
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
+import app.plain.core.formatDate
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+
+@Immutable
+data class HomeInfo(val time: String, val date: String, val battery: Int, val december: Boolean)
+
+/** Clock and battery, driven by system broadcasts and only while the screen is visible. No polling. */
+@Composable
+fun rememberHomeInfo(): HomeInfo {
+    val context = LocalContext.current
+    var info by remember { mutableStateOf(readInfo(context, context.batteryIntent())) }
+    LifecycleStartEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                val battery = if (intent.action == Intent.ACTION_BATTERY_CHANGED) intent.batteryPercent() else null
+                info = readInfo(context, null, battery ?: info.battery)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }
+        val sticky = ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        info = readInfo(context, sticky, info.battery)
+        onStopOrDispose { context.unregisterReceiver(receiver) }
+    }
+    return info
+}
+
+private fun Context.batteryIntent(): Intent? = ContextCompat.registerReceiver(
+    this, null, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+)
+
+private fun Intent.batteryPercent(): Int? {
+    val level = getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    return if (level < 0 || scale <= 0) null else level * 100 / scale
+}
+
+private fun readInfo(context: Context, batteryIntent: Intent?, fallback: Int = 100): HomeInfo {
+    val locale = context.resources.configuration.locales[0]
+    val today = LocalDate.now()
+    val hours = if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm"
+    return HomeInfo(
+        time = LocalTime.now().format(DateTimeFormatter.ofPattern(hours, locale)),
+        date = formatDate(today, locale, DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM")),
+        battery = batteryIntent?.batteryPercent() ?: fallback,
+        december = today.monthValue == 12,
+    )
+}

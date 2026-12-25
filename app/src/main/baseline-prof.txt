@@ -1,0 +1,2 @@
+HSPLapp/plain/**->**(**)**
+Lapp/plain/**;

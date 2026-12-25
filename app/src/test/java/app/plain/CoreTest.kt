@@ -1,0 +1,142 @@
+package app.plain
+
+import app.plain.core.Act
+import app.plain.core.Action
+import app.plain.core.Align
+import app.plain.core.AppEntry
+import app.plain.core.ClockStyle
+import app.plain.core.Face
+import app.plain.core.Prefs
+import app.plain.core.Prompt
+import app.plain.core.SessionTracker
+import app.plain.core.Trigger
+import app.plain.core.buildCatalog
+import app.plain.core.formatDate
+import app.plain.core.search
+import java.time.LocalDate
+import java.util.Locale
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+fun entry(label: String, pkg: String = "p.${label.lowercase().replace(' ', '.')}", user: Long = 0) =
+    AppEntry(pkg, "Main", user, label, work = user != 0L)
+
+class CoreTest {
+    private val labels = listOf("Google Maps", "Cámara", "Gmail", "ñandú", "1Password", "Amazon", "Émile", "WhatsApp", "Maps Go")
+    private fun catalog(prefs: Prefs = Prefs()) = buildCatalog(labels.map { entry(it) }, prefs)
+    private fun find(q: String, prefs: Prefs = Prefs()) = search(catalog(prefs).apps, q).map { it.name }
+
+    @Test fun sortsIgnoringAccentsWithSymbolsLast() {
+        assertEquals(
+            listOf("Amazon", "Cámara", "Émile", "Gmail", "Google Maps", "Maps Go", "ñandú", "WhatsApp", "1Password"),
+            catalog().apps.map { it.name },
+        )
+        assertEquals(listOf('A', 'C', 'E', 'G', 'M', 'N', 'W', '#'), catalog().sections.map { it.first })
+    }
+
+    @Test fun searchRanksPrefixThenWordThenInitialsThenAnywhere() {
+        assertEquals(listOf("Maps Go", "Google Maps"), find("map"))
+        assertEquals(listOf("Google Maps"), find("gm").drop(1))
+        assertEquals("Gmail", find("gm").first())
+        assertEquals(listOf("WhatsApp"), find("sapp"))
+        assertEquals(listOf("Cámara"), find("  CAMARA "))
+        assertEquals(emptyList<String>(), find("zzz"))
+        assertEquals(9, find("   ").size)
+    }
+
+    @Test fun renamedAppsAreFoundByBothNames() {
+        val prefs = Prefs().renamed(entry("WhatsApp").id, " Chat ", "WhatsApp")
+        assertEquals(listOf("Chat"), find("chat", prefs))
+        assertEquals(listOf("Chat"), find("whats", prefs))
+        assertTrue(prefs.renamed(entry("WhatsApp").id, "", "WhatsApp").renamed.isEmpty())
+    }
+
+    @Test fun hidingRemovesFromHomeAndList() {
+        val id = entry("Gmail").id
+        val hidden = Prefs().withFavourite(id).toggledHidden(id)
+        assertFalse(catalog(hidden).apps.any { it.id == id })
+        assertTrue(catalog(hidden).favourites.isEmpty())
+        assertEquals(listOf(id), catalog(hidden).hidden.map { it.id })
+        assertTrue(catalog(hidden.toggledHidden(id)).apps.any { it.id == id })
+    }
+
+    @Test fun missingFavouriteKeepsItsPlaceUntilItReturns() {
+        val prefs = Prefs(favourites = listOf("gone/Main@0", entry("Gmail").id, entry("Amazon").id))
+        assertEquals(listOf("Gmail", "Amazon"), catalog(prefs).favourites.map { it.name })
+        val moved = prefs.reordered(listOf(entry("Amazon").id, entry("Gmail").id))
+        assertEquals(3, moved.favourites.size)
+        assertEquals(listOf("Amazon", "Gmail"), catalog(moved).favourites.map { it.name })
+    }
+
+    @Test fun dates() {
+        fun en(d: Int) = formatDate(LocalDate.of(2026, 12, d), Locale.ENGLISH, "")
+        assertEquals("Friday, 25th December", en(25))
+        assertEquals("Tuesday, 1st December", en(1))
+        assertEquals("Friday, 11th December", en(11))
+        assertEquals("Tuesday, 22nd December", en(22))
+        assertEquals("Viernes, 25 de diciembre", formatDate(LocalDate.of(2026, 12, 25), Locale.forLanguageTag("es-ES"), "EEEE, d 'de' MMMM"))
+    }
+
+    private val timed = setOf("ig")
+    private val minute = 60_000L
+
+    @Test fun asksOnceThenStaysQuietUntilTimeIsUp() {
+        val t = SessionTracker()
+        t.onForeground("ig", 0)
+        assertEquals(Prompt.Ask("ig"), t.prompt(0, timed))
+        t.start("ig", 0, 5)
+        assertNull(t.prompt(1, timed))
+        assertEquals(5 * minute - 1, t.remaining(1, timed))
+        assertEquals(Prompt.TimeUp("ig"), t.prompt(5 * minute, timed))
+        t.start("ig", 5 * minute, 1)
+        assertNull(t.prompt(5 * minute + 1, timed))
+    }
+
+    @Test fun leavingAndReturningKeepsTheClockRunning() {
+        val t = SessionTracker()
+        t.onForeground("ig", 0); t.start("ig", 0, 5)
+        t.onForeground("home", minute)
+        assertNull(t.prompt(6 * minute, timed))
+        assertNull(t.remaining(minute, timed))
+        t.onForeground("ig", 2 * minute)
+        assertNull(t.prompt(2 * minute, timed))
+        t.onForeground("home", 3 * minute)
+        t.onForeground("ig", 9 * minute)
+        assertEquals(Prompt.Ask("ig"), t.prompt(9 * minute, timed))
+    }
+
+    @Test fun movingInsideAnExpiredAppDoesNotEscape() {
+        val t = SessionTracker()
+        t.onForeground("ig", 0); t.start("ig", 0, 1)
+        t.onForeground("ig", 2 * minute)
+        assertEquals(Prompt.TimeUp("ig"), t.prompt(2 * minute, timed))
+    }
+
+    @Test fun otherAppsAreNeverInterrupted() {
+        val t = SessionTracker()
+        t.onForeground("bank", 0)
+        assertNull(t.prompt(0, timed))
+        assertTrue(SessionTracker(mapOf("ig" to 100L)).isRunning("ig", 50))
+    }
+
+    @Test fun gesturesHaveDefaultsAndTheListIsNeverLost() {
+        assertEquals(Act.Search, Prefs().action(Trigger.SwipeUp).act)
+        assertTrue(Prefs().canReachList)
+        val none = Prefs().withAction(Trigger.SwipeUp, Action()).withAction(Trigger.SwipeLeft, Action())
+        assertFalse(none.canReachList)
+        val byDate = none.withAction(Trigger.TapDate, Action(Act.Apps))
+        assertTrue(byDate.canReachList)
+        // The date is gone, so tapping it no longer counts.
+        assertFalse(byDate.copy(showDate = false).canReachList)
+        assertFalse(byDate.copy(clock = ClockStyle.Off).canReachList)
+    }
+
+    @Test fun resettingTheLookKeepsEverythingElse() {
+        val mine = Prefs(favourites = listOf("a"), timed = setOf("b"), face = Face.Lora, textSp = 30, align = Align.Right)
+            .withAction(Trigger.SwipeUp, Action(Act.Lock))
+        assertEquals(mine.copy(face = Face.System, textSp = 22, align = Align.Left), mine.withDefaultLook())
+    }
+}
