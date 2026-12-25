@@ -24,7 +24,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Immutable
-data class HomeInfo(val time: String, val date: String, val battery: Int, val alarm: String? = null)
+data class HomeInfo(
+    val time: String,
+    val date: String,
+    val battery: Int,
+    val alarm: String? = null,
+    val weekday: String = date.substringBefore(',', ""),
+    val monthDay: String = date.substringAfter(',').trim(),
+)
 
 /** Clock and battery, driven by system broadcasts and only while the screen is visible. No polling. */
 @Composable
@@ -78,6 +85,10 @@ private fun readInfo(context: Context, batteryIntent: Intent?, fallback: Int = 1
     return HomeInfo(
         time = LocalTime.now().format(DateTimeFormatter.ofPattern(hours, locale)),
         date = formatDate(today, locale, DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM")),
+        weekday = today.format(DateTimeFormatter.ofPattern("EEEE", locale)).replaceFirstChar { it.titlecase(locale) },
+        monthDay = today.format(DateTimeFormatter.ofPattern(
+            if (locale.language == "en") "d MMMM" else DateFormat.getBestDateTimePattern(locale, "dMMMM"), locale,
+        )),
         battery = batteryIntent?.batteryPercent() ?: fallback,
         alarm = nextAlarm(context, System.currentTimeMillis())?.format(DateTimeFormatter.ofPattern(hours, locale)),
     )

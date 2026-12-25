@@ -12,19 +12,15 @@ sealed interface Prompt {
     /** Today's minutes are used up. */
     data class LimitUp(override val pkg: String) : Prompt
 
-    /** Closed by the mode that is on. [until] is wall-clock time, or null until the user ends the mode. */
-    data class Closed(override val pkg: String, val mode: String, val until: Long?) : Prompt
 }
 
 /** Everything a decision depends on, gathered by the caller. */
 class Limits(
     val rules: Rules,
-    val mode: ActiveMode?,
     /** Packages that must always open: phone, settings, emergency, this app. */
     val exempt: Set<String> = emptySet(),
     val usedMs: (String) -> Long = { 0 },
 ) {
-    fun closed(pkg: String) = pkg !in exempt && mode != null && pkg in mode.mode.closed
     fun timed(pkg: String) = pkg !in exempt && pkg in rules.timed
 
     /** Null without a daily limit; zero or less once it is used up. */
@@ -73,7 +69,6 @@ class SessionTracker(saved: Map<String, Long> = emptyMap()) {
     private fun promptFor(pkg: String, now: Long, limits: Limits): Prompt? {
         val end = endsAt[pkg]
         if (end != null && end > now) return null
-        if (limits.closed(pkg)) return Prompt.Closed(pkg, limits.mode!!.mode.name, limits.mode.until)
         val left = limits.left(pkg)
         return when {
             left != null && left <= 0 -> Prompt.LimitUp(pkg)
@@ -100,5 +95,5 @@ class SessionTracker(saved: Map<String, Long> = emptyMap()) {
 fun waitFor(prompt: Prompt, pauseSeconds: Int, extendedToday: Int): Int = when (prompt) {
     is Prompt.Ask -> pauseSeconds
     is Prompt.TimeUp -> (pauseSeconds + 10 * extendedToday).coerceAtMost(60)
-    is Prompt.LimitUp, is Prompt.Closed -> (maxOf(pauseSeconds, 15) + 10 * extendedToday).coerceAtMost(60)
+    is Prompt.LimitUp -> (maxOf(pauseSeconds, 15) + 10 * extendedToday).coerceAtMost(60)
 }

@@ -23,7 +23,11 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import app.plain.core.AppDay
+import app.plain.core.Day
+import app.plain.core.review
 import app.plain.ui.LauncherRoot
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,7 +71,10 @@ class LauncherUiTest {
 
     @Test fun swipesWorkFromAnywhereEvenOnAnAppName() {
         start()
-        swipe(Offset(0.15f, 0.8f), Offset(0.15f, 0.55f), 80)
+        compose.onAllNodesWithText("Calendar")[0].performTouchInput {
+            swipe(center, center - Offset(0f, height * 3f), 100)
+        }
+        compose.waitForIdle()
         search.assertIsDisplayed()
         back()
         compose.waitForIdle()
@@ -111,6 +118,26 @@ class LauncherUiTest {
         compose.onNodeWithText("3:40").assertIsDisplayed()
     }
 
+    @Test fun drawerSettingsReturnsToSearchAndScrollPosition() {
+        start()
+        swipe(Offset(.15f, .52f), Offset(.8f, .52f))
+        swipe(Offset(.5f, .85f), Offset(.5f, .25f))
+        compose.onNodeWithText("AliExpress").assertIsNotDisplayed()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Gestures").assertIsDisplayed()
+        back()
+        compose.waitForIdle()
+        compose.onNodeWithText("AliExpress").assertIsNotDisplayed()
+        search.performTextInput("zoom")
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Gestures").assertIsDisplayed()
+        back()
+        compose.waitForIdle()
+        compose.onNodeWithText("Zoom").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Clear").performClick()
+        compose.onNodeWithText("AliExpress").assertIsDisplayed()
+    }
+
     @Test fun searchThenGoLaunchesTheFirstMatch() {
         start()
         openList()
@@ -140,6 +167,20 @@ class LauncherUiTest {
         assertEquals(listOf("launch Spotify", "clock", "calendar", "phone", "camera"), host.log)
     }
 
+    @Test fun clockAndStatusAreasRespondAcrossTheirBounds() {
+        start()
+        compose.onNodeWithText("3:40").performTouchInput {
+            click(Offset(centerX, height * .25f))
+            click(Offset(centerX, height * .75f))
+        }
+        compose.onNodeWithText("Friday, 25th December").performTouchInput { click(Offset(width - 2f, centerY)) }
+        compose.onNodeWithContentDescription("Battery 58 percent").performTouchInput {
+            click(Offset(width * .2f, centerY))
+            click(Offset(width * .85f, centerY))
+        }
+        assertEquals(listOf("clock", "clock", "calendar", "system Battery", "system Battery"), host.log)
+    }
+
     @Test fun doubleTapLocksAndPullDownOpensNotifications() {
         start()
         compose.onRoot().performTouchInput { doubleClick(Offset(width * 0.8f, height * 0.6f)) }
@@ -155,6 +196,39 @@ class LauncherUiTest {
         back()
         compose.waitForIdle()
         compose.onNodeWithText("3:40").assertIsDisplayed()
+    }
+
+    @Test fun dockTracksTodayAndOpensBreakdown() {
+        val today = LocalDate.now()
+        val apps = mapOf("p.spotify" to AppDay(ms = 80 * 60_000L), "p.slack" to AppDay(ms = 4 * 60_000L))
+        host.usageDay.value = Day(today.minusDays(1).toString(), apps)
+        start()
+        compose.onNodeWithText("0 min").assertIsDisplayed()
+        val day = Day(today.toString(), apps)
+        host.history = review(day, emptyList())
+        host.usageDay.value = day
+        compose.waitForIdle()
+        compose.onNodeWithText("1 h 24 min").performClick()
+        compose.onNodeWithText("Today").assertIsDisplayed()
+        compose.onNodeWithText("1 h 20 min").assertIsDisplayed()
+    }
+
+    @Test fun dockExplainsWhenUsageIsOff() {
+        host.access = false
+        start()
+        compose.onNodeWithText("Today").performClick()
+        compose.onNodeWithText("Not counting").assertIsDisplayed()
+    }
+
+    @Test fun favouritesShareOneColumnInSavedOrder() {
+        start()
+        val rows = listOf("Calendar", "WhatsApp", "Slack", "Uber", "Spotify", "Health", "Files", "Telegram").map {
+            compose.onAllNodesWithText(it)[0].assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        rows.zipWithNext().forEach { (first, second) ->
+            assertEquals(first.left, second.left)
+            assertTrue(first.bottom <= second.top)
+        }
     }
 
     @Test fun holdAndDragReorders() {
@@ -366,12 +440,22 @@ class LauncherUiTest {
         assertEquals("session p.spotify 1", host.log[2])
     }
 
-    @Test fun letterIndexJumps() {
+    @Test fun swipeRightShowsOneContinuousListWithoutKeyboard() {
         start()
-        openList()
-        compose.onNodeWithContentDescription("Jump to letter").performTouchInput { click(Offset(width / 2f, height - 2f)) }
-        compose.waitForIdle()
-        compose.onNodeWithText("Zoom").assertIsDisplayed()
+        swipe(Offset(.15f, .52f), Offset(.8f, .52f))
+        search.assertIsDisplayed().assertIsNotFocused()
+        assertFalse(keyboardUp)
+        compose.onNodeWithText("A–Z").assertDoesNotExist()
+        compose.onNodeWithText("Today").assertDoesNotExist()
+        val rows = listOf("Authenticator", "Booking", "Calculator").map {
+            compose.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        rows.zipWithNext().forEach { (first, second) ->
+            assertEquals(first.left, second.left)
+            assertEquals(first.bottom, second.top)
+        }
+        compose.onNodeWithText("Booking").performClick()
+        assertEquals(listOf("launch Booking"), host.log)
     }
 
     private fun androidx.compose.ui.test.SemanticsNodeInteraction.assertDoesNotExistOrHidden() = assertIsNotDisplayed()

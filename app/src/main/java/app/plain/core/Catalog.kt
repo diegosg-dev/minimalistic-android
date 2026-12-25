@@ -29,13 +29,11 @@ class AppItem(val entry: AppEntry, val name: String, val inside: List<AppItem>? 
     internal val words: List<String> = key.split(' ', '-', '.', '_', ':', '/').filter { it.isNotEmpty() }
     internal val initials: String = words.joinToString("") { it.take(1) }
     internal val originalKey: String? = if (name == entry.label) null else normalize(entry.label)
-    val section: Char = key.firstOrNull()?.uppercaseChar()?.takeIf { it.isLetter() } ?: '#'
 }
 
 @Immutable
 class Catalog(
     val apps: List<AppItem>,
-    /** What home shows: the choice of the current mode, or the usual apps. */
     val favourites: List<AppItem>,
     val hidden: List<AppItem>,
     /** Every app including hidden ones, for the settings pickers. */
@@ -54,24 +52,19 @@ class Catalog(
     /** One row per package, for settings that apply to a whole app. */
     val packages: List<AppItem> by lazy { all.filter { it.entry.shortcut == null }.distinctBy { it.entry.pkg } }
 
-    /** First list position of each letter, in list order. */
-    val sections: List<Pair<Char, Int>> = buildList {
-        apps.forEachIndexed { i, app -> if (none { it.first == app.section }) add(app.section to i) }
-    }
 }
 
 fun buildCatalog(
     entries: List<AppEntry>,
     prefs: Prefs,
-    home: List<String> = prefs.favourites,
     collator: Collator = defaultCollator(),
 ): Catalog {
     val all = entries
         .map { AppItem(it, prefs.renamed[it.id] ?: it.label) }
         .map { it to collator.getCollationKey(it.name) }
-        // Symbols and digits go last so the letter index always reads A–Z, #.
+        // Keep names starting with symbols or digits after the alphabet.
         .sortedWith(
-            compareBy<Pair<AppItem, java.text.CollationKey>> { it.first.section == '#' }
+            compareBy<Pair<AppItem, java.text.CollationKey>> { it.first.key.firstOrNull()?.isLetter() != true }
                 .thenBy { it.second }
                 .thenBy { it.first.entry.user }
                 .thenBy { it.first.id },
@@ -83,7 +76,7 @@ fun buildCatalog(
     val foldersById = folders.associateBy { it.id }
     return Catalog(
         apps = visible,
-        favourites = home.mapNotNull { byId[it] ?: foldersById[it] },
+        favourites = prefs.favourites.mapNotNull { byId[it] ?: foldersById[it] },
         hidden = hidden,
         all = all,
         folders = folders,

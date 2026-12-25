@@ -26,7 +26,6 @@ import app.plain.BuildConfig
 import app.plain.R
 import app.plain.core.Act
 import app.plain.core.Action
-import app.plain.core.ActiveMode
 import app.plain.core.AppItem
 import app.plain.core.Catalog
 import app.plain.core.Prefs
@@ -39,25 +38,33 @@ typealias Update = ((Prefs) -> Prefs) -> Unit
 fun SettingsPage(
     prefs: Prefs,
     catalog: Catalog,
-    accessEnabled: Boolean,
-    mode: ActiveMode?,
-    quietAllowed: Boolean,
     update: Update,
     open: (SettingsTarget) -> Unit,
     onBack: () -> Unit,
 ) = ScrollPage(stringResource(R.string.settings), onBack) {
-    Section(stringResource(R.string.section_home))
     NavRow(stringResource(R.string.gestures)) { open(SettingsTarget.Gestures) }
     NavRow(
         stringResource(R.string.home_apps), stringResource(R.string.count_of, prefs.favourites.count { catalog.find(it) != null }, Prefs.MAX_FAVOURITES),
     ) { open(SettingsTarget.HomeApps) }
     SwitchRow(stringResource(R.string.status_bar), prefs.statusBar) { on -> update { it.copy(statusBar = on) } }
 
+    SwitchRow(stringResource(R.string.vibration), prefs.haptics) { on -> update { it.copy(haptics = on) } }
+    NavRow(stringResource(R.string.more_settings)) { open(SettingsTarget.More) }
+}
+
+@Composable
+fun MoreSettingsPage(
+    prefs: Prefs,
+    catalog: Catalog,
+    accessEnabled: Boolean,
+    quietAllowed: Boolean,
+    open: (SettingsTarget) -> Unit,
+    onBack: () -> Unit,
+) = ScrollPage(stringResource(R.string.more_settings), onBack) {
     Section(stringResource(R.string.section_time))
     val limited = (prefs.chosen.timed + prefs.chosen.budgets.keys).size
     if (limited > 0 && !accessEnabled) NavRow(stringResource(R.string.limits_off), note = stringResource(R.string.limits_off_hint)) { open(SettingsTarget.Access) }
     NavRow(stringResource(R.string.limits), countOrNone(limited)) { open(SettingsTarget.Limits) }
-    NavRow(stringResource(R.string.modes), mode?.let { modeUntil(it) } ) { open(SettingsTarget.Modes) }
     NavRow(stringResource(R.string.today)) { open(SettingsTarget.Today) }
     val strict = prefs.chosen.slowToLoosen || prefs.chosen.pauseSeconds > 0
     NavRow(stringResource(R.string.strictness), stringResource(if (strict) R.string.on else R.string.off)) { open(SettingsTarget.Strictness) }
@@ -76,12 +83,11 @@ fun SettingsPage(
     }
     NavRow(stringResource(R.string.phone_settings)) { open(SettingsTarget.Phone) }
     NavRow(stringResource(R.string.backup)) { open(SettingsTarget.Backup) }
-    SwitchRow(stringResource(R.string.vibration), prefs.haptics) { on -> update { it.copy(haptics = on) } }
     NavRow(stringResource(R.string.report)) { open(SettingsTarget.Report) }
     NavRow(stringResource(R.string.about), BuildConfig.VERSION_NAME) { open(SettingsTarget.About) }
 }
 
-enum class SettingsTarget { Gestures, HomeApps, Limits, Modes, Today, Strictness, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
+enum class SettingsTarget { Gestures, HomeApps, Limits, More, Today, Strictness, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
 
 @Composable
 private fun countOrNone(n: Int) =
@@ -99,7 +105,9 @@ private fun triggerName(trigger: Trigger) = stringResource(
         Trigger.DoubleTap -> R.string.double_tap
         Trigger.TapClock -> R.string.tap_clock
         Trigger.TapDate -> R.string.tap_date
+        Trigger.TapBattery -> R.string.tap_battery
         Trigger.LeftCorner -> R.string.left_corner
+        Trigger.BottomCenter -> R.string.bottom_center
         Trigger.RightCorner -> R.string.right_corner
     },
 )
@@ -120,9 +128,9 @@ fun actionName(action: Action, appName: (String) -> String?): String = when (act
     Act.Phone -> stringResource(R.string.phone)
     Act.Camera -> stringResource(R.string.camera)
     Act.Torch -> stringResource(R.string.act_torch)
-    Act.Modes -> stringResource(R.string.modes)
     Act.Inbox -> stringResource(R.string.held_now)
     Act.Today -> stringResource(R.string.today)
+    Act.Battery -> stringResource(R.string.sys_battery)
 }
 
 @Composable
@@ -135,9 +143,9 @@ fun GesturesPage(prefs: Prefs, catalog: Catalog, onPick: (Trigger) -> Unit, onBa
         Section(stringResource(R.string.section_swipes))
         rows(Trigger.SwipeUp, Trigger.SwipeDown, Trigger.SwipeLeft, Trigger.SwipeRight)
         Section(stringResource(R.string.section_taps))
-        rows(Trigger.DoubleTap, Trigger.TapClock, Trigger.TapDate)
+        rows(Trigger.DoubleTap, Trigger.TapClock, Trigger.TapDate, Trigger.TapBattery)
         Section(stringResource(R.string.section_corners))
-        rows(Trigger.LeftCorner, Trigger.RightCorner)
+        rows(Trigger.LeftCorner, Trigger.BottomCenter, Trigger.RightCorner)
         Label(
             stringResource(R.string.hold_hint), Modifier.padding(horizontal = Grid.edge, vertical = 20.dp),
             size = 14.sp, color = Ink.dim, maxLines = 4, lineHeight = 21.sp,
@@ -190,7 +198,6 @@ fun HomeAppsPage(
 ) {
     // The first time there is no page to go back to, only a home to arrive at.
     val first = remember { prefs.favourites.isEmpty() }
-    // Not what home shows now: a mode may be showing its own apps.
     val chosen = prefs.favourites.filter { catalog.find(it) != null }.toSet()
     // Yours first. Decided once, so rows never move under the finger.
     val before = remember { chosen }

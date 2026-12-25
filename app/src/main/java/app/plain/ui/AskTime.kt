@@ -136,7 +136,7 @@ private fun AskCard(
     }
 }
 
-/** When the chosen time or the day's limit has run out, or a mode keeps the app closed. */
+/** When the chosen time or the day's limit has run out. */
 @Composable
 private fun StopCard(appName: String, prompt: Prompt, spent: Spent?, waitSeconds: Int, onPick: (Int) -> Unit, onClose: () -> Unit) {
     val left = secondsLeft(waitSeconds)
@@ -145,12 +145,9 @@ private fun StopCard(appName: String, prompt: Prompt, spent: Spent?, waitSeconds
         CardTitle(
             when (prompt) {
                 is Prompt.LimitUp -> stringResource(R.string.limit_is_up)
-                is Prompt.Closed -> prompt.until?.let { stringResource(R.string.closed_until, clockTime(it)) } ?: stringResource(R.string.closed_now)
                 else -> stringResource(R.string.time_is_up)
             },
         )
-        // While the app was in front its name is on the button below; otherwise it has to be said here.
-        if (prompt is Prompt.Closed) Label("$name · ${prompt.mode}", Modifier.padding(top = 4.dp), size = Type.note, color = Ink.dim)
         if (spent != null) SpentRow(spent, Modifier.padding(top = 14.dp))
         PillButton(stringResource(R.string.close_app, name), Modifier.fillMaxWidth().padding(top = 22.dp), onClick = onClose)
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -36,7 +36,6 @@ class CoreTest {
             listOf("Amazon", "Cámara", "Émile", "Gmail", "Google Maps", "Maps Go", "ñandú", "WhatsApp", "1Password"),
             catalog().apps.map { it.name },
         )
-        assertEquals(listOf('A', 'C', 'E', 'G', 'M', 'N', 'W', '#'), catalog().sections.map { it.first })
     }
 
     @Test fun searchRanksPrefixThenWordThenInitialsThenAnywhere() {
@@ -82,7 +81,7 @@ class CoreTest {
         assertEquals("Viernes, 25 de diciembre", formatDate(LocalDate.of(2026, 12, 25), Locale.forLanguageTag("es-ES"), "EEEE, d 'de' MMMM"))
     }
 
-    private val timed = Limits(Rules(timed = setOf("ig")), null)
+    private val timed = Limits(Rules(timed = setOf("ig")))
     private val minute = 60_000L
 
     @Test fun asksOnceThenStaysQuietUntilTimeIsUp() {
@@ -126,8 +125,9 @@ class CoreTest {
 
     @Test fun gesturesHaveDefaultsAndTheListIsNeverLost() {
         assertEquals(Act.Search, Prefs().action(Trigger.SwipeUp).act)
+        assertEquals(Act.Apps, Prefs().action(Trigger.SwipeRight).act)
         assertTrue(Prefs().canReachList)
-        val none = Prefs().withAction(Trigger.SwipeUp, Action()).withAction(Trigger.SwipeLeft, Action())
+        val none = Prefs().withAction(Trigger.SwipeUp, Action()).withAction(Trigger.SwipeLeft, Action()).withAction(Trigger.SwipeRight, Action())
         assertFalse(none.canReachList)
         val byDate = none.withAction(Trigger.TapDate, Action(Act.Apps))
         assertTrue(byDate.canReachList)

@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class Act {
     None, Search, Apps, App, Notifications, QuickSettings, Lock, Recents, Settings, Clock, Calendar, Phone, Camera,
-    Torch, Modes, Inbox, Today;
+    Torch, Inbox, Today, Battery;
 
     val opensList: Boolean get() = this == Search || this == Apps
 }
@@ -21,12 +21,14 @@ enum class Trigger(val default: Act) {
     SwipeUp(Act.Search),
     SwipeDown(Act.Notifications),
     SwipeLeft(Act.Apps),
-    SwipeRight(Act.None),
+    SwipeRight(Act.Apps),
     DoubleTap(Act.Lock),
     TapClock(Act.Clock),
     TapDate(Act.Calendar),
+    TapBattery(Act.Battery),
     LeftCorner(Act.Phone),
     RightCorner(Act.Camera),
+    BottomCenter(Act.Today),
 }
 
 /** A word on home that holds more apps. */
@@ -49,13 +51,10 @@ data class Prefs(
     /** The limits that hold right now. Stored flat, so files from older versions still load. */
     val timed: Set<String> = emptySet(),
     val budgets: Map<String, Int> = emptyMap(),
-    val modes: List<Mode> = emptyList(),
     val slowToLoosen: Boolean = false,
     /** Looser limits that were asked for and start at [wantedAt], in wall-clock time. */
     val wanted: Rules? = null,
     val wantedAt: Long = 0,
-    /** The mode the user started or stopped by hand. */
-    val run: ModeRun? = null,
     val quiet: Quiet = Quiet(),
     /** The last choice per package, offered first next time. */
     val lastMinutes: Map<String, Int> = emptyMap(),
@@ -73,7 +72,7 @@ data class Prefs(
 
     fun withAction(trigger: Trigger, action: Action): Prefs = copy(actions = actions + (trigger.name to action))
 
-    /** False when no gesture or corner leads to the app list; home then shows a button for it. */
+    /** Whether any configured gesture or shortcut opens the app list. */
     val canReachList: Boolean get() = Trigger.entries.any { action(it).act.opensList }
 
     fun withFavourite(id: String): Prefs = if (id in favourites) this else copy(favourites = favourites + id)
@@ -109,13 +108,13 @@ data class Prefs(
         if (id in hidden) copy(hidden = hidden - id)
         else copy(hidden = hidden + id, favourites = favourites - id)
 
-    val rules: Rules get() = Rules(timed, budgets, pauseSeconds, modes, slowToLoosen)
+    val rules: Rules get() = Rules(timed, budgets, pauseSeconds, slowToLoosen)
 
     /** What settings show: the limits as the user last chose them, even if they have not started yet. */
     val chosen: Rules get() = wanted ?: rules
 
     private fun with(r: Rules) = copy(
-        timed = r.timed, budgets = r.budgets, pauseSeconds = r.pauseSeconds, modes = r.modes, slowToLoosen = r.slowToLoosen,
+        timed = r.timed, budgets = r.budgets, pauseSeconds = r.pauseSeconds, slowToLoosen = r.slowToLoosen,
     )
 
     /**

@@ -84,8 +84,6 @@ class PauseActivity : ComponentActivity() {
     companion object {
         private const val PKG = "pkg"
         private const val KIND = "kind"
-        private const val MODE = "mode"
-        private const val UNTIL = "until"
 
         var visible = false
             private set
@@ -95,8 +93,7 @@ class PauseActivity : ComponentActivity() {
                 Intent(context, PauseActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                     .putExtra(PKG, prompt.pkg)
-                    .putExtra(KIND, prompt.kind)
-                    .apply { if (prompt is Prompt.Closed) putExtra(MODE, prompt.mode).putExtra(UNTIL, prompt.until ?: 0L) },
+                    .putExtra(KIND, prompt.kind),
             )
         }
 
@@ -104,7 +101,6 @@ class PauseActivity : ComponentActivity() {
             is Prompt.Ask -> "ask"
             is Prompt.TimeUp -> "timeUp"
             is Prompt.LimitUp -> "limit"
-            is Prompt.Closed -> "closed"
         }
 
         private fun Intent.prompt(): Prompt? {
@@ -112,7 +108,6 @@ class PauseActivity : ComponentActivity() {
             return when (getStringExtra(KIND)) {
                 "timeUp" -> Prompt.TimeUp(pkg)
                 "limit" -> Prompt.LimitUp(pkg)
-                "closed" -> Prompt.Closed(pkg, getStringExtra(MODE).orEmpty(), getLongExtra(UNTIL, 0).takeIf { it > 0 })
                 else -> Prompt.Ask(pkg)
             }
         }

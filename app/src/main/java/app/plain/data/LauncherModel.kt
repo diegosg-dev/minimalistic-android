@@ -19,12 +19,10 @@ import android.os.UserManager
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
-import app.plain.core.ActiveMode
 import app.plain.core.AppEntry
 import app.plain.core.Catalog
 import app.plain.core.Day
 import app.plain.core.Limits
-import app.plain.core.ModeRun
 import app.plain.core.Prefs
 import app.plain.core.Prompt
 import app.plain.core.Review
@@ -33,19 +31,14 @@ import app.plain.core.SavedSessions
 import app.plain.core.SessionTracker
 import app.plain.core.Spent
 import app.plain.core.UsageLog
-import app.plain.core.activeMode
 import app.plain.core.buildCatalog
-import app.plain.core.isFixed
-import app.plain.core.nextModeChange
 import app.plain.core.review
 import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,9 +78,6 @@ class LauncherModel(
     private val _prefs = MutableStateFlow((prefsFile.read() ?: Prefs()).settled(wallNow()))
     val prefs: StateFlow<Prefs> = _prefs.asStateFlow()
 
-    private val _mode = MutableStateFlow(activeMode(_prefs.value.modes, _prefs.value.run, wallNow()))
-    val mode: StateFlow<ActiveMode?> = _mode.asStateFlow()
-
     private val _catalog = MutableStateFlow(build())
     val catalog: StateFlow<Catalog> = _catalog.asStateFlow()
 
@@ -108,11 +98,13 @@ class LauncherModel(
         }
 
     val usage = UsageLog(todayFile.read() ?: Day(), pastFile.read().orEmpty())
+    private val _usageDay = MutableStateFlow(usage.today)
+    val usageDay: StateFlow<Day> = _usageDay.asStateFlow()
 
     /** Always open, whatever the limits say: without these a phone could not be used or put right. */
     val exempt: Set<String> by lazy { findExempt() }
 
-    /** Told whenever limits, modes or sessions change, so that the app in front is looked at again. */
+    /** Told whenever limits or sessions change, so that the app in front is looked at again. */
     var onLimitsChanged: () -> Unit = {}
 
     private val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
@@ -121,7 +113,6 @@ class LauncherModel(
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
 
     fun start() {
-        scheduleModeChange()
         launcherApps.registerCallback(
             object : LauncherApps.Callback() {
                 override fun onPackageRemoved(pkg: String, user: UserHandle) = refresh()
@@ -154,9 +145,7 @@ class LauncherModel(
         refresh()
     }
 
-    private fun build() = buildCatalog(entries, _prefs.value, _mode.value.homeOr(_prefs.value.favourites))
-
-    private fun ActiveMode?.homeOr(usual: List<String>) = this?.mode?.home?.ifEmpty { null } ?: usual
+    private fun build() = buildCatalog(entries, _prefs.value)
 
     fun update(transform: (Prefs) -> Prefs) {
         val old = _prefs.value
@@ -164,69 +153,22 @@ class LauncherModel(
         if (new == old) return
         _prefs.value = new
         prefsFile.save(new)
-        val modeBefore = _mode.value
-        if (new.modes != old.modes || new.run != old.run) {
-            _mode.value = activeMode(new.modes, new.run, wallNow())
-            scheduleModeChange()
-        }
-        if (new.favourites != old.favourites || new.folders != old.folders || new.renamed != old.renamed || new.hidden != old.hidden ||
-            _mode.value?.mode?.home != modeBefore?.mode?.home
-        ) {
+        if (new.favourites != old.favourites || new.folders != old.folders || new.renamed != old.renamed || new.hidden != old.hidden) {
             _catalog.value = build()
         }
-        if (new.rules != old.rules || _mode.value != modeBefore) onLimitsChanged()
+        if (new.rules != old.rules) onLimitsChanged()
     }
 
     fun changeRules(change: (Rules) -> Rules) = update { it.withRules(wallNow(), change) }
 
-    /** Applies whatever has come due: looser limits, and modes that started or ended. */
+    /** Apply pending changes once the waiting period has elapsed. */
     fun catchUp() {
         update { it.settled(wallNow()) }
-        val now = activeMode(_prefs.value.modes, _prefs.value.run, wallNow())
-        if (now == _mode.value) return
-        val homeChanged = now?.mode?.home != _mode.value?.mode?.home
-        _mode.value = now
-        if (homeChanged) _catalog.value = build()
-        onLimitsChanged()
-    }
-
-    private var modeChange: Job? = null
-
-    /**
-     * Looks again when the next mode starts or ends. The delay stands still while the phone sleeps,
-     * so [catchUp] is also called whenever the screen turns on.
-     */
-    private fun scheduleModeChange() {
-        modeChange?.cancel()
-        modeChange = scope.launch {
-            while (true) {
-                val next = nextModeChange(_prefs.value.modes, _prefs.value.run, wallNow()) ?: break
-                delay((next - wallNow()).coerceAtLeast(0) + 50)
-                catchUp()
-            }
-        }
-    }
-
-    /** False if a mode that has to run its course is on. */
-    fun startMode(id: String, until: Long?): Boolean {
-        catchUp()
-        if (_mode.value?.isFixed(_prefs.value.rules) == true) return false
-        update { it.copy(run = ModeRun(id, until)) }
-        return true
-    }
-
-    /** Ends the mode that is on. A scheduled one stays off until its hours are over. */
-    fun endMode(): Boolean {
-        catchUp()
-        if (_mode.value?.isFixed(_prefs.value.rules) == true) return false
-        val scheduled = activeMode(_prefs.value.modes, null, wallNow())
-        update { it.copy(run = scheduled?.let { s -> ModeRun(null, s.until) }) }
-        return true
     }
 
     // ---- Limits ----
 
-    fun limits(): Limits = Limits(_prefs.value.rules, _mode.value, exempt) { usage.of(it).ms }
+    fun limits(): Limits = Limits(_prefs.value.rules, exempt) { usage.of(it).ms }
 
     /** What stands between the user and [pkg] when it is opened from the launcher. */
     fun promptBefore(pkg: String): Prompt? {
@@ -243,6 +185,7 @@ class LauncherModel(
     fun settleUsage() = saveUsage(usage.settle(SystemClock.elapsedRealtime(), today(), sinceMidnight()))
 
     private fun saveUsage(rolled: Boolean) {
+        _usageDay.value = usage.today
         todayFile.save(usage.today)
         if (rolled) pastFile.save(usage.past)
     }
@@ -391,8 +334,8 @@ class LauncherModel(
         update { old ->
             val rules = old.withRules(wallNow()) { read.chosen }
             read.copy(
-                timed = rules.timed, budgets = rules.budgets, pauseSeconds = rules.pauseSeconds, modes = rules.modes,
-                slowToLoosen = rules.slowToLoosen, wanted = rules.wanted, wantedAt = rules.wantedAt, run = old.run,
+                timed = rules.timed, budgets = rules.budgets, pauseSeconds = rules.pauseSeconds,
+                slowToLoosen = rules.slowToLoosen, wanted = rules.wanted, wantedAt = rules.wantedAt,
             )
         }
         return true

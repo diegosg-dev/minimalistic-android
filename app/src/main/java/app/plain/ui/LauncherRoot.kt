@@ -40,15 +40,15 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.plain.R
 import app.plain.core.Act
+import app.plain.core.Day
+import java.time.LocalDate
 import app.plain.core.Action
-import app.plain.core.ActiveMode
 import app.plain.core.AppDay
 import app.plain.core.AppEntry
 import app.plain.core.AppItem
 import app.plain.core.Arrival
 import app.plain.core.Catalog
 import app.plain.core.Folder
-import app.plain.core.Mode
 import app.plain.core.Prefs
 import app.plain.core.Prompt
 import app.plain.core.Quiet
@@ -56,7 +56,6 @@ import app.plain.core.Review
 import app.plain.core.Rules
 import app.plain.core.Spent
 import app.plain.core.Trigger
-import app.plain.core.isFixed
 import app.plain.core.waitFor
 import app.plain.service.Held
 import app.plain.service.PlainService
@@ -66,8 +65,8 @@ import kotlinx.coroutines.flow.StateFlow
 interface LauncherHost {
     val prefs: StateFlow<Prefs>
     val catalog: StateFlow<Catalog>
-    val mode: StateFlow<ActiveMode?>
     /** Packages with something new in the notification shade. */
+    val usageDay: StateFlow<Day>
     val waiting: StateFlow<Set<String>>
     /** Packages that no limit may touch. */
     val exempt: Set<String>
@@ -83,8 +82,6 @@ interface LauncherHost {
     fun sessionLeft(pkg: String): Long?
     fun startSession(pkg: String, minutes: Int, extra: Boolean = false)
     fun declined(pkg: String)
-    fun startMode(id: String, until: Long?): Boolean
-    fun endMode(): Boolean
     fun review(): Review
     fun clearUsage()
 
@@ -133,11 +130,15 @@ private sealed interface Layer {
 
     data object Home : Page { override val depth = 0 }
     data object Settings : Page { override val depth = 1 }
-    data class Sub(val target: SettingsTarget) : Page { override val depth = if (target == SettingsTarget.QuietApps || target == SettingsTarget.Inbox) 3 else 2 }
+    data class Sub(val target: SettingsTarget) : Page {
+        override val depth = when (target) {
+            SettingsTarget.Gestures, SettingsTarget.HomeApps, SettingsTarget.More -> 2
+            SettingsTarget.QuietApps, SettingsTarget.Inbox -> 4
+            else -> 3
+        }
+    }
     data class ActionFor(val trigger: Trigger) : Page { override val depth = 3 }
-    data class ModeEdit(val id: String) : Page { override val depth = 3 }
     data class PickApp(val trigger: Trigger) : Page { override val depth = 4 }
-    data class ModeApps(val id: String, val field: ModeField) : Page { override val depth = 4 }
     data class FolderApps(val id: String) : Page { override val depth = 4 }
     data object Access : Page { override val depth = 5 }
     data object QuietAccess : Page { override val depth = 5 }
@@ -150,9 +151,6 @@ private sealed interface Layer {
     /** Without an [id] this is a new folder. */
     data class FolderName(val id: String?) : Panel
     data class LimitsOf(val app: AppItem) : Panel
-    data object Modes : Panel
-    data class ModeName(val id: String) : Panel
-    data class ModeTime(val id: String, val field: ModeField) : Panel
     data class Delivery(val index: Int) : Panel
     data class ArrivalOf(val app: AppItem) : Panel
     data class HeldItem(val item: Held) : Panel
@@ -166,7 +164,7 @@ fun LauncherRoot(
 ) {
     val prefs by host.prefs.collectAsStateWithLifecycle()
     val catalog by host.catalog.collectAsStateWithLifecycle()
-    val mode by host.mode.collectAsStateWithLifecycle()
+    val usageDay by host.usageDay.collectAsStateWithLifecycle()
     val waiting by host.waiting.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val panes = remember { PaneState(scope) }
@@ -261,9 +259,9 @@ fun LauncherRoot(
             Act.Phone -> host.openPhone()
             Act.Camera -> host.openCamera()
             Act.Torch -> host.toggleTorch()
-            Act.Modes -> layers.add(Layer.Modes).let { }
             Act.Inbox -> withQuiet { go(SettingsTarget.Inbox) }
             Act.Today -> go(SettingsTarget.Today)
+            Act.Battery -> host.openSystem(SystemPage.Battery)
         }
     }
 
@@ -275,8 +273,6 @@ fun LauncherRoot(
         if (!(before.timed + before.budgets.keys).containsAll(after.timed + after.budgets.keys)) needAccess()
     }
 
-    fun changeMode(id: String, change: (Mode) -> Mode) = host.changeRules { rules -> rules.mode(id)?.let { rules.withMode(change(it)) } ?: rules }
-
     fun changeQuiet(change: (Quiet) -> Quiet) = host.update { it.copy(quiet = change(it.quiet)) }
 
     fun setAction(trigger: Trigger, action: Action) {
@@ -284,23 +280,18 @@ fun LauncherRoot(
         layers.removeAll { it is Layer.PickApp || it is Layer.ActionFor }
     }
 
-    val fixed = mode?.isFixed(prefs.rules) == true
     val keepStrict = { host.update { it.withoutWanted() } }
     val homeActions = HomeActions(
         launch = ::open,
         options = ::options,
-        reorder = { order ->
-            val own = mode?.mode?.takeIf { it.home.isNotEmpty() }
-            if (own == null) host.update { it.reordered(order) }
-            else changeMode(own.id) { m -> m.copy(home = order + m.home.filterNot(order::contains)) }
-        },
+        reorder = { order -> host.update { it.reordered(order) } },
         trigger = ::perform,
+        editShortcut = { layers.add(Layer.ActionFor(it)) },
         settings = { layers.add(Layer.Settings) },
         chooseApps = { layers.add(Layer.Sub(SettingsTarget.HomeApps)) },
         openList = { panes.openWith(keyboard = false) },
-        mode = { layers.add(Layer.Modes) },
     )
-    val limitsOff = !accessEnabled && (prefs.timed.isNotEmpty() || prefs.budgets.isNotEmpty() || prefs.modes.any { it.limits })
+    val limitsOff = !accessEnabled && (prefs.timed.isNotEmpty() || prefs.budgets.isNotEmpty())
     val notice = when {
         !isDefaultHome -> Notice(stringResource(R.string.make_default), host::requestDefaultHome)
         limitsOff -> Notice(stringResource(R.string.limits_off), ::needAccess)
@@ -316,6 +307,9 @@ fun LauncherRoot(
                 catalog.favourites.mapNotNull { app -> host.sessionLeft(app.entry.pkg)?.let { app.entry.pkg to it } }.toMap()
             }
             val leftText = left.mapValues { stringResource(R.string.left_short, ((it.value + 59_999) / 60_000).toInt()) }
+            val today = if (accessEnabled) remember(usageDay, visits, info.time, info.date) {
+                if (usageDay.date == LocalDate.now().toString()) usageDay else Day()
+            } else null
             HomePane(
                 info, prefs, catalog.favourites, catalog::nameOf, notice,
                 panes, homeActions,
@@ -324,8 +318,8 @@ fun LauncherRoot(
                     alpha = 1f - 0.75f * p
                     scaleX = 1f - 0.06f * p
                     scaleY = scaleX
-                }.then(underneath),
-                mode = mode?.let { modeUntil(it) },
+                }.then(if (panes.open) Modifier.clearAndSetSemantics { } else underneath),
+                screenTime = remember(today) { today?.ms },
                 status = { leftText[it.entry.pkg] },
                 waiting = if (prefs.dots) waiting else emptySet(),
             )
@@ -334,7 +328,7 @@ fun LauncherRoot(
                 panes, covered = layers.isNotEmpty(),
                 onLaunch = ::open,
                 onOptions = ::options,
-                onSettings = { layers.add(Layer.Settings) },
+                onSettings = homeActions.settings,
                 onSearchWeb = host::searchWeb,
                 onSystem = host::openSystem,
                 Modifier.pane({ panes.progress > 0f }) {
@@ -348,7 +342,7 @@ fun LauncherRoot(
                     }
                     shape = RoundedCornerShape((away * 200f).coerceAtMost(28f).dp)
                     clip = away > 0f
-                }.background(Ink.back).sheetEdge(panes, Ink.line).then(underneath),
+                }.background(Ink.back).sheetEdge(panes, Ink.line).then(if (panes.open) underneath else Modifier.clearAndSetSemantics { }),
             )
 
             val page: Layer.Page = layers.lastOrNull { it is Layer.Page } as Layer.Page? ?: Layer.Home
@@ -365,7 +359,7 @@ fun LauncherRoot(
                 when (shown) {
                     Layer.Home -> Unit
                     Layer.Settings -> SettingsPage(
-                        prefs, catalog, accessEnabled, mode, quietAllowed, host::update,
+                        prefs, catalog, host::update,
                         open = ::go, onBack = ::back,
                     )
                     is Layer.Sub -> when (shown.target) {
@@ -376,10 +370,7 @@ fun LauncherRoot(
                             onFolder = { layers.add(Layer.FolderApps(it.id)) }, onNewFolder = { layers.add(Layer.FolderName(null)) }, ::back,
                         )
                         SettingsTarget.Limits -> LimitsPage(prefs, catalog, host.exempt, { layers.add(Layer.LimitsOf(it)) }, keepStrict, ::back)
-                        SettingsTarget.Modes -> ModesPage(
-                            prefs, mode, { layers.add(Layer.ModeEdit(it.id)) },
-                            onAdd = { added -> host.changeRules { it.withMode(added) }; layers.add(Layer.ModeEdit(added.id)) }, keepStrict, ::back,
-                        )
+                        SettingsTarget.More -> MoreSettingsPage(prefs, catalog, accessEnabled, quietAllowed, ::go, ::back)
                         SettingsTarget.Strictness -> StrictnessPage(prefs, changeLimits, keepStrict, ::back)
                         SettingsTarget.Today -> TodayPage(
                             remember(visits, info.time) { host.review() }, catalog, accessEnabled, prefs.slowToLoosen && prefs.budgets.isNotEmpty(), ::needAccess,
@@ -434,44 +425,6 @@ fun LauncherRoot(
                         shown.trigger, catalog.apps, prefs.action(shown.trigger).app,
                         { setAction(shown.trigger, Action(Act.App, it.id)) }, ::back,
                     )
-                    is Layer.ModeEdit -> prefs.chosen.mode(shown.id)?.let { edited ->
-                        ModePage(
-                            edited, prefs, mode, fixed,
-                            onChange = { new -> changeMode(shown.id) { new } },
-                            onQuiet = { on ->
-                                if (on) withQuiet { changeMode(shown.id) { it.copy(quiet = true) } } else changeMode(shown.id) { it.copy(quiet = false) }
-                            },
-                            onField = {
-                                layers.add(
-                                    when (it) {
-                                        ModeField.Name -> Layer.ModeName(shown.id)
-                                        ModeField.Home, ModeField.Closed -> Layer.ModeApps(shown.id, it)
-                                        ModeField.Start, ModeField.End -> Layer.ModeTime(shown.id, it)
-                                    },
-                                )
-                            },
-                            onStart = { host.startMode(shown.id, null) }, onEnd = { host.endMode() },
-                            onRemove = { layers.remove(shown); host.changeRules { it.withoutMode(shown.id) } },
-                            keepStrict, ::back,
-                        )
-                    }
-                    is Layer.ModeApps -> prefs.chosen.mode(shown.id)?.let { edited ->
-                        if (shown.field == ModeField.Home) PickAppsPage(
-                            stringResource(R.string.home_apps), stringResource(R.string.mode_home_note), catalog.folders + catalog.apps,
-                            { it.id in edited.home }, edited.home.size < Prefs.MAX_FAVOURITES,
-                            { app -> changeMode(shown.id) { m -> m.copy(home = if (app.id in m.home) m.home - app.id else m.home + app.id) } }, ::back,
-                        ) else PickAppsPage(
-                            stringResource(R.string.closed_apps), stringResource(R.string.closed_note),
-                            catalog.packages.filter { it.entry.pkg !in host.exempt }, { it.entry.pkg in edited.closed }, true,
-                            { app ->
-                                val pkg = app.entry.pkg
-                                val adding = pkg !in edited.closed
-                                changeMode(shown.id) { m -> m.copy(closed = if (pkg in m.closed) m.closed - pkg else m.closed + pkg) }
-                                if (adding) needAccess()
-                            },
-                            ::back,
-                        )
-                    }
                     Layer.Access -> AccessPage(remember { host.isProtected() }, host::openAccessSettings, host::showOwnInfo, ::back)
                     Layer.QuietAccess -> QuietAccessPage(host::openQuietAccess, host::showOwnInfo, ::back)
                 }
@@ -535,26 +488,6 @@ fun LauncherRoot(
                         }
                     }
                     is Layer.LimitsOf -> LimitForm(panel.app, prefs, changeLimits)
-                    Layer.Modes -> ModeSheet(
-                        prefs, mode, fixed,
-                        onStart = { chosen, minutes ->
-                            layers.remove(panel)
-                            host.startMode(chosen.id, minutes?.let { System.currentTimeMillis() + it * 60_000L })
-                        },
-                        onEnd = { layers.remove(panel); host.endMode() },
-                        onManage = { layers.remove(panel); go(SettingsTarget.Modes) },
-                    )
-                    is Layer.ModeName -> RenameForm(stringResource(R.string.name), prefs.chosen.mode(panel.id)?.name.orEmpty(), prefs.chosen.mode(panel.id)?.name.orEmpty()) { name ->
-                        if (name.isNotBlank()) changeMode(panel.id) { it.copy(name = name.trim()) }
-                        layers.remove(panel)
-                    }
-                    is Layer.ModeTime -> prefs.chosen.mode(panel.id)?.schedule?.let { schedule ->
-                        val start = panel.field == ModeField.Start
-                        TimeForm(
-                            stringResource(if (start) R.string.starts else R.string.ends), if (start) schedule.start else schedule.end,
-                            onChange = { m -> changeMode(panel.id) { it.copy(schedule = if (start) schedule.copy(start = m) else schedule.copy(end = m)) } },
-                        )
-                    }
                     is Layer.Delivery -> prefs.quiet.times.getOrNull(panel.index)?.let { time ->
                         TimeForm(
                             stringResource(R.string.deliveries), time,

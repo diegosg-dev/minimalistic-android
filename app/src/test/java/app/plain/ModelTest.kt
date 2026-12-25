@@ -1,7 +1,6 @@
 package app.plain
 
 import androidx.test.core.app.ApplicationProvider
-import app.plain.core.Mode
 import app.plain.core.Prefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,12 +22,12 @@ class ModelTest {
         assertEquals(listOf("com.a/A@0", "com.b/B@0"), p.favourites)
         assertEquals(setOf("com.b"), p.rules.timed)
         assertEquals(5, p.rules.pauseSeconds)
-        assertTrue(p.modes.isEmpty() && p.budgets.isEmpty() && !p.quiet.on)
+        assertTrue(p.budgets.isEmpty() && !p.quiet.on)
     }
 
     @Test fun aBackupBringsEverythingBack() {
         model.update { it.copy(favourites = listOf("x"), statusBar = true) }
-        model.changeRules { it.withBudget("com.b", 15).withMode(Mode("work", "Work", closed = setOf("com.c"))) }
+        model.changeRules { it.withBudget("com.b", 15) }
         val saved = model.export()
         val before = model.prefs.value
         model.update { Prefs() }
@@ -49,10 +48,12 @@ class ModelTest {
         assertNull(model.prefs.value.chosen.budgets["com.b"])
     }
 
-    @Test fun aSlowModeRunsUntilItsEnd() {
-        model.changeRules { it.copy(slowToLoosen = true).withMode(Mode("work", "Work", closed = setOf("com.c"))) }
-        assertTrue(model.startMode("work", System.currentTimeMillis() + 60_000))
-        assertFalse(model.endMode())
-        assertEquals("work", model.mode.value?.mode?.id)
+    @Test fun oldModeSettingsDoNotOverrideHomeOrBlockApps() {
+        val old = """{"favourites":["mail"],"modes":[{"id":"work","name":"Work","home":["other"],"closed":["mail"]}],
+            "run":{"id":"work"},"actions":{"SwipeRight":{"act":"Modes"}}}"""
+        assertTrue(model.import(old))
+        assertEquals(listOf("mail"), model.prefs.value.favourites)
+        assertNull(model.promptBefore("mail"))
+        assertFalse(model.export().contains("work"))
     }
 }

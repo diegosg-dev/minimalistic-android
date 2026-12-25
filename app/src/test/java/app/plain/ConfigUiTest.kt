@@ -78,7 +78,6 @@ class ConfigUiTest {
 
     @Test fun aListOpenedFromTheLeftClosesTheSameWayBack() {
         set(Trigger.SwipeLeft, Act.None)
-        set(Trigger.SwipeRight, Act.Apps)
         start()
         swipe(.35f, 0f)
         search.assertIsDisplayed()
@@ -86,12 +85,34 @@ class ConfigUiTest {
         search.assertIsNotDisplayed()
     }
 
-    @Test fun removingEveryWayToTheListAddsAButton() {
+    @Test fun dockStillOpensListWithListGesturesDisabled() {
         set(Trigger.SwipeUp, Act.None)
+        set(Trigger.SwipeRight, Act.None)
         set(Trigger.SwipeLeft, Act.None)
         start()
         swipe(0f, -.25f)
         search.assertIsNotDisplayed()
+        compose.onNodeWithContentDescription("All apps").performClick()
+        compose.waitForIdle()
+        search.assertIsDisplayed()
+    }
+
+    @Test fun holdShortcutToAssignAnApp() {
+        start()
+        compose.onNodeWithContentDescription("Phone").performTouchInput { longClick() }
+        tap("Open an app")
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Gmail"))
+        tap("Gmail")
+        compose.onAllNodesWithText("Gmail")[0].assertIsDisplayed().performClick()
+        assertEquals(Action(Act.App, entry("Gmail").id), host.prefs.value.action(Trigger.LeftCorner))
+        assertEquals(listOf("launch Gmail"), host.log)
+    }
+
+    @Test fun holdScreenTimeToChangeCentreShortcut() {
+        start()
+        compose.onNodeWithText("0 min").performTouchInput { longClick() }
+        tap("All apps")
+        assertEquals(Act.Apps, host.prefs.value.action(Trigger.BottomCenter).act)
         tap("All apps")
         search.assertIsDisplayed()
     }
@@ -150,10 +171,21 @@ class ConfigUiTest {
         assertEquals(7, host.prefs.value.favourites.size)
     }
 
+    @Test fun settingsStartsWithLauncherControls() {
+        start()
+        settings()
+        compose.onNodeWithText("Apps on home").assertIsDisplayed()
+        compose.onNodeWithText("Gestures").assertIsDisplayed()
+        compose.onNodeWithText("Time limits").assertDoesNotExist()
+        tap("More settings")
+        compose.onNodeWithText("Time limits").assertIsDisplayed()
+        compose.onNodeWithText("Modes").assertDoesNotExist()
+    }
+
     @Test fun waitingTimeIsChosenDirectly() {
         start()
         settings()
-        tap("Strictness"); tap("15 s")
+        tap("More settings"); tap("Strictness"); tap("15 s")
         assertEquals(15, host.prefs.value.pauseSeconds)
         assertTrue(host.log.isEmpty())
     }

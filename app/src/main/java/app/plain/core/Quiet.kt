@@ -48,15 +48,11 @@ sealed interface Verdict {
 /** For this long after a delivery time everything passes, so what was held can come back. */
 private const val DELIVERY_MINUTES = 5
 
-/** What a mode holds is released when it ends. This is the longest wait if that release is ever missed. */
-const val MODE_HOLD_MS = 60 * 60_000L
-
-fun judge(note: Note, quiet: Quiet, mode: ActiveMode?, now: LocalDateTime, modeHoldMs: Long = MODE_HOLD_MS): Verdict {
+fun judge(note: Note, quiet: Quiet, now: LocalDateTime): Verdict {
     if (note.summary || note.urgent || note.redacted || looksLikeCode("${note.title} ${note.text}")) return Verdict.Pass
     if (note.who in quiet.people) return Verdict.Pass
     val rule = if (quiet.on) quiet.arrival(note.pkg) else Arrival.Now
     if (rule == Arrival.Never) return Verdict.Drop
-    if (mode?.mode?.quiet == true) return Verdict.Hold(modeHoldMs)
     if (rule == Arrival.Now || quiet.times.isEmpty() || delivering(quiet.times, now)) return Verdict.Pass
     return Verdict.Hold(msToNext(quiet.times, now))
 }

@@ -1,13 +1,18 @@
 package app.plain.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
@@ -19,7 +24,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,18 +61,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -91,10 +93,10 @@ class HomeActions(
     val options: (AppItem) -> Unit = {},
     val reorder: (List<String>) -> Unit = {},
     val trigger: (Trigger) -> Unit = {},
+    val editShortcut: (Trigger) -> Unit = {},
     val settings: () -> Unit = {},
     val chooseApps: () -> Unit = {},
     val openList: () -> Unit = {},
-    val mode: () -> Unit = {},
 )
 
 /** One line at the bottom of home for something that needs the user, such as limits that are off. */
@@ -110,7 +112,7 @@ fun HomePane(
     panes: PaneState,
     actions: HomeActions,
     modifier: Modifier = Modifier,
-    mode: String? = null,
+    screenTime: Long? = null,
     /** Shown small beside an app, such as the minutes left of its session. */
     status: (AppItem) -> String? = { null },
     waiting: Set<String> = emptySet(),
@@ -137,27 +139,18 @@ fun HomePane(
                 )
             },
     ) {
-        val clock: @Composable ColumnScope.() -> Unit = {
-            Clock(info) { act.trigger(it) }
-            if (mode != null) Label(
-                mode,
-                Modifier.align(Alignment.CenterHorizontally)
-                    .quietClick { act.mode() }.padding(horizontal = Grid.edge, vertical = 8.dp),
-                size = 15.sp, color = Ink.dim,
-            )
-        }
+        val clock: @Composable () -> Unit = { Clock(info) { act.trigger(it) } }
         val window = LocalWindowInfo.current.containerSize
         val wide = window.width > window.height
         val apps: @Composable (Modifier) -> Unit = { modifier ->
             BoxWithConstraints(modifier) {
                 val height = maxHeight
-                // Another mode is another home: one fades into the other. Anything else changes in place.
-                AnimatedContent(
-                    mode to favourites, contentKey = { it.first }, label = "home",
-                    transitionSpec = { fadeIn(tween(260, delayMillis = 90)) togetherWith fadeOut(tween(140)) },
-                ) { (_, apps) ->
-                    if (apps.isEmpty()) Box(Modifier.fillMaxWidth().height(height), Alignment.Center) { EmptyHome(Modifier) { act.chooseApps() } }
-                    else Box(Modifier.fillMaxWidth().height(height), if (wide) Alignment.Center else Alignment.TopCenter) { Favourites(apps, min(Grid.row, height / apps.size), act, status, waiting) }
+                if (favourites.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { EmptyHome(Modifier) { act.chooseApps() } }
+                } else {
+                    Box(Modifier.fillMaxSize(), if (wide) Alignment.Center else Alignment.BottomCenter) {
+                        Favourites(favourites, min(Grid.row, height / favourites.size), act, status, waiting)
+                    }
                 }
             }
         }
@@ -172,14 +165,23 @@ fun HomePane(
             if (notice != null) OutlineButton(
                 notice.text, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = Grid.edge, vertical = 8.dp), onClick = notice.onClick,
             )
-            Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)) {
-                Corner(Trigger.LeftCorner, prefs, appName, Modifier.align(Alignment.CenterStart), act)
-                // There is always a way to the app list, whatever the gestures are set to.
-                if (!prefs.canReachList) Box(
-                    Modifier.align(Alignment.Center).heightIn(min = 48.dp).quietClick { act.openList() }.padding(horizontal = 20.dp),
-                    Alignment.Center,
-                ) { Label(stringResource(R.string.act_apps), size = 15.sp, color = Ink.dim) }
-                Corner(Trigger.RightCorner, prefs, appName, Modifier.align(Alignment.CenterEnd), act)
+            if (!prefs.canReachList) {
+                val allApps = stringResource(R.string.act_apps)
+                Label(
+                    allApps, Modifier.align(Alignment.CenterHorizontally).quietClick { act.openList() }
+                        .padding(horizontal = 20.dp, vertical = 14.dp).semantics { contentDescription = allApps },
+                    size = 16.sp,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (trigger in listOf(Trigger.LeftCorner, Trigger.BottomCenter, Trigger.RightCorner)) {
+                    Box(Modifier.weight(1f)) {
+                        Shortcut(trigger, prefs, appName, screenTime, act)
+                    }
+                }
             }
         }
     }
@@ -202,21 +204,50 @@ private fun EmptyHome(modifier: Modifier, onChoose: () -> Unit) {
 }
 
 @Composable
-private fun Corner(trigger: Trigger, prefs: Prefs, appName: (String) -> String?, modifier: Modifier, act: HomeActions) {
+private fun Shortcut(
+    trigger: Trigger, prefs: Prefs, appName: (String) -> String?, screenTime: Long?, act: HomeActions,
+) {
     val action = prefs.action(trigger)
     if (action.act == Act.None) return
     val name = actionName(action, appName)
-    val icon = when (action.act) {
-        Act.Phone -> R.drawable.ic_phone
-        Act.Camera -> R.drawable.ic_camera
-        else -> null
-    }
+    val source = remember { MutableInteractionSource() }
     Box(
-        modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).quietClick { act.trigger(trigger) },
-        Alignment.Center,
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).pressFade(source)
+            .combinedClickable(
+                interactionSource = source, indication = null, role = Role.Button,
+                onLongClickLabel = stringResource(R.string.change_shortcut),
+                onLongClick = { act.editShortcut(trigger) },
+                onClick = { act.trigger(trigger) },
+            ),
+        when (trigger) {
+            Trigger.LeftCorner -> Alignment.CenterStart
+            Trigger.RightCorner -> Alignment.CenterEnd
+            else -> Alignment.Center
+        },
     ) {
-        if (icon != null) Image(painterResource(icon), name, Modifier.size(24.dp), colorFilter = ColorFilter.tint(Ink.text))
-        else Label(name, Modifier.padding(horizontal = 12.dp).widthIn(max = 130.dp), size = 15.sp)
+        when (action.act) {
+            Act.Phone, Act.Camera -> {
+                val icon = if (action.act == Act.Phone) R.drawable.ic_phone else R.drawable.ic_camera
+                Image(painterResource(icon), name, Modifier.padding(horizontal = 12.dp).size(24.dp), colorFilter = ColorFilter.tint(Ink.text))
+            }
+            Act.Today -> {
+                val value = screenTime?.let { duration(it) } ?: name
+                Row(
+                    Modifier.semantics { contentDescription = if (screenTime == null) name else "$name, $value" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Canvas(Modifier.size(18.dp)) {
+                        val h = size.height
+                        listOf(.4f, .9f, .65f).forEachIndexed { index, fraction ->
+                            val x = size.width * (index + 1) / 4
+                            drawLine(Ink.text, Offset(x, h * .95f), Offset(x, h * (.95f - fraction)), 1.7.dp.toPx(), StrokeCap.Round)
+                        }
+                    }
+                    FitLabel(value, Modifier.padding(start = 6.dp), size = 15.sp)
+                }
+            }
+            else -> FitLabel(name, Modifier.padding(horizontal = 8.dp), size = 15.sp)
+        }
     }
 }
 
@@ -224,35 +255,71 @@ private fun Corner(trigger: Trigger, prefs: Prefs, appName: (String) -> String?,
 
 @Composable
 internal fun Clock(info: HomeInfo, onTrigger: (Trigger) -> Unit) {
-    val spoken = "${info.time}. ${stringResource(R.string.battery, info.battery)}"
-    val window = LocalWindowInfo.current.containerDpSize
-    // On a short screen the apps need the room more than the clock does.
-    val short = window.height < 640.dp && window.height > window.width
-    // The digits are large already, so they keep their size whatever the phone's font size.
-    val digits = with(LocalDensity.current) { (if (short) 40.dp else 50.dp).toSp() }
-    // The date grows with the phone's font size, as far as the longest one still fits the ring.
-    val dateSize = with(LocalDensity.current) { minOf(13.sp.toDp(), if (short) 15.dp else 18.dp).toSp() }
-    Box(Modifier.fillMaxWidth().padding(top = if (short) 36.dp else 56.dp, bottom = if (short) 8.dp else 14.dp), Alignment.Center) {
-        Ring(info.battery / 100f, diameter = if (short) 148.dp else Grid.ring) {
-            // One minute melts into the next.
+    val short = LocalWindowInfo.current.containerDpSize.height < 640.dp
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(horizontal = Grid.edge)
+            .padding(top = if (short) 16.dp else 24.dp, bottom = if (short) 4.dp else 12.dp),
+    ) {
+        val scale = min(maxWidth / 3.75f, if (short) 60.dp else 83.dp)
+        val digits = with(LocalDensity.current) { scale.toSp() }
+        val gap = scale * .26f
+        Row(verticalAlignment = Alignment.CenterVertically) {
             AnimatedContent(
-                info.time, Modifier.quietClick { onTrigger(Trigger.TapClock) }.semantics { contentDescription = spoken },
-                transitionSpec = { fadeIn(tween(500)) togetherWith fadeOut(tween(500)) }, contentAlignment = Alignment.Center, label = "time",
-            ) { Label(it, size = digits, weight = FontWeight.Light) }
-            Label(
-                info.date, Modifier.quietClick { onTrigger(Trigger.TapDate) }.widthIn(max = if (short) 122.dp else 148.dp),
-                size = dateSize, color = Ink.dim, align = TextAlign.Center, maxLines = 2,
-            )
-            if (info.alarm != null) NextAlarm(info.alarm) { onTrigger(Trigger.TapClock) }
+                info.time,
+                Modifier.quietClick { onTrigger(Trigger.TapClock) }
+                    .padding(end = scale * .12f)
+                    .clearAndSetSemantics { text = AnnotatedString(info.time) },
+                transitionSpec = { fadeIn(tween(360)) togetherWith fadeOut(tween(360)) }, label = "time",
+            ) { time ->
+                Box(Modifier.width(scale * 1.34f).height(scale * 2.08f)) {
+                    FitLabel(
+                        time.substringBefore(':').padStart(2, '0'), Modifier.align(Alignment.TopCenter),
+                        size = digits, weight = FontWeight.Medium,
+                    )
+                    FitLabel(
+                        time.substringAfter(':'), Modifier.align(Alignment.BottomCenter),
+                        size = digits, weight = FontWeight.Light,
+                    )
+                }
+            }
+            Canvas(Modifier.width(1.dp).height(scale * 1.52f)) { drawRect(Ink.soft) }
+            Column(Modifier.weight(1f)) {
+                Column(
+                    Modifier.fillMaxWidth().quietClick { onTrigger(Trigger.TapDate) }
+                        .padding(start = gap, top = 8.dp, bottom = if (short || info.alarm != null) 0.dp else 12.dp)
+                        .clearAndSetSemantics { text = AnnotatedString(info.date) },
+                ) {
+                    if (info.weekday.isNotEmpty()) Label(info.weekday, size = 23.sp)
+                    Label(info.monthDay, Modifier.padding(top = 3.dp), size = 18.sp, color = Ink.dim, maxLines = 2)
+                }
+                if (info.alarm != null) NextAlarm(info.alarm, gap) { onTrigger(Trigger.TapClock) }
+                val battery = stringResource(R.string.battery, info.battery)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).quietClick { onTrigger(Trigger.TapBattery) }
+                        .padding(start = gap)
+                        .clearAndSetSemantics { contentDescription = battery },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Label("${info.battery}%", size = 16.sp, color = Ink.dim, tabular = true)
+                    Canvas(Modifier.padding(start = 14.dp, end = 8.dp).weight(1f).height(3.dp)) {
+                        val end = Offset(size.width, center.y)
+                        val start = Offset(0f, center.y)
+                        drawLine(Ink.soft, start, end, size.height, StrokeCap.Round)
+                        if (info.battery > 0) drawLine(
+                            Ink.text, start, Offset(size.width * info.battery / 100, center.y), size.height, StrokeCap.Round,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun NextAlarm(time: String, onClick: () -> Unit) {
+private fun NextAlarm(time: String, gap: Dp, onClick: () -> Unit) {
     val spoken = stringResource(R.string.next_alarm, time)
     Row(
-        Modifier.padding(top = 8.dp).quietClick(onClick = onClick).clearAndSetSemantics { contentDescription = spoken },
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).quietClick(onClick = onClick).padding(start = gap).clearAndSetSemantics { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(painterResource(R.drawable.ic_alarm), null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Ink.dim))
@@ -260,7 +327,7 @@ private fun NextAlarm(time: String, onClick: () -> Unit) {
     }
 }
 
-/** The battery ring. Without a [fraction] only the faint track remains. */
+/** The timer ring. Without a [fraction] only the faint track remains. */
 @Composable
 fun Ring(fraction: Float?, modifier: Modifier = Modifier, diameter: Dp = Grid.ring, animated: Boolean = true, content: @Composable () -> Unit) {
     val text = Ink.text

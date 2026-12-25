@@ -15,15 +15,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Density
-import app.plain.core.ActiveMode
 import app.plain.core.AppDay
 import app.plain.core.Day
 import app.plain.core.Folder
-import app.plain.core.Mode
 import app.plain.core.Prefs
 import app.plain.core.Prompt
 import app.plain.core.Quiet
-import app.plain.core.Schedule
 import app.plain.core.Spent
 import app.plain.core.review
 import app.plain.ui.HomeInfo
@@ -58,7 +55,10 @@ class ScreenshotTest {
 
     private fun shot(name: String) = compose.onRoot().captureRoboImage("src/test/screenshots/$name.png")
 
-    @Test fun home() { start(); shot("home") }
+    @Test fun home() {
+        host.usageDay.value = Day(java.time.LocalDate.now().toString(), mapOf("p.spotify" to AppDay(ms = 84 * 60_000L)))
+        start(); shot("home")
+    }
     private fun withFolder() = host.update { p ->
         val folder = Folder("travel", "Travel")
         val apps = FakeHost.ids("Uber", "Google Maps", "Booking", "Waze")
@@ -68,7 +68,12 @@ class ScreenshotTest {
     @Test fun folder() { withFolder(); start(); tap("Travel"); shot("folder") }
     @Test fun homeAppsWithFolder() { withFolder(); start(); settings(); tap("Apps on home"); shot("home-apps") }
     @Test fun firstApps() { host.update { Prefs() }; start(); tap("Choose your apps"); tap("Calendar"); tap("Clock"); shot("first-apps") }
-    @Test fun list() { start(); openList(); shot("list") }
+    private fun browse() {
+        start()
+        compose.onRoot().performTouchInput { swipe(Offset(width * .15f, height * .5f), Offset(width * .85f, height * .5f), 120) }
+        compose.waitForIdle()
+    }
+    @Test fun list() { browse(); shot("list") }
     @Test fun searching() {
         start(); openList()
         compose.onNodeWithContentDescription("Search apps").performTextInput("ma")
@@ -120,46 +125,33 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Search apps").performTextInput("pizza near me")
         compose.waitForIdle(); shot("search-web")
     }
-    @Test fun letters() {
-        start(); openList()
-        compose.onNodeWithContentDescription("Jump to letter").performTouchInput { down(Offset(width / 2f, height * .73f)) }
-        compose.waitForIdle(); shot("letters")
-    }
-    @Test fun about() { start(); settings(); compose.onNodeWithText("About").performScrollTo(); tap("About"); shot("about") }
+    @Test fun about() { start(); settings(); tap("More settings"); compose.onNodeWithText("About").performScrollTo(); tap("About"); shot("about") }
     private fun settings() {
         compose.onRoot().performTouchInput { longClick(Offset(width * .85f, height * .6f)) }; compose.waitForIdle()
     }
     private fun tap(text: String) { compose.onNodeWithText(text).performClick(); compose.waitForIdle() }
 
     @Test @Config(qualifiers = "es-rES-w360dp-h780dp-xxhdpi") fun spanish() { start(); settings(); shot("spanish-settings") }
-    @Test fun settingsPage() { start(); settings(); shot("settings") }
+    @Test fun settingsPage() {
+        browse()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Apps on home").assertExists()
+        shot("settings")
+    }
     @Test fun gestures() { start(); settings(); tap("Gestures"); shot("gestures") }
     @Test fun action() { start(); settings(); tap("Gestures"); tap("Swipe up"); shot("action") }
     @Test fun access() { host.access = false; open("Permissions", "Accessibility access"); shot("access") }
     @Test fun strictness() { host.update { it.copy(slowToLoosen = true, pauseSeconds = 5) }; open("Strictness"); shot("strictness") }
     @Test fun permissions() { open("Permissions"); shot("permissions") }
-    @Test @Config(qualifiers = "es-rES-w320dp-h568dp-xhdpi") fun smallMode() {
-        host.update { it.copy(modes = listOf(mode().mode)) }
-        open("Modos", "Work"); shot("small-mode")
-    }
+    @Test fun moreSettings() { start(); settings(); tap("More settings"); shot("more-settings") }
     private val minute = 60_000L
-    private fun mode(until: Long? = null) = ActiveMode(
-        Mode("work", "Work", home = FakeHost.ids("Slack", "Calendar", "Notes", "Google Maps"), closed = setOf(entry("Instagram").pkg), schedule = Schedule(Schedule.WEEKDAYS, 540, 1020)), until,
-    )
     private fun open(target: String, inside: String? = null) {
-        start(); settings()
+        start(); settings(); tap("More settings")
         compose.onNodeWithText(target).performScrollTo().performClick(); compose.waitForIdle()
         if (inside != null) tap(inside)
     }
 
-    @Test fun homeInAMode() {
-        host.update { it.copy(modes = listOf(mode().mode), timed = setOf(entry("Slack").pkg), dots = true) }
-        host.running = true; host.waiting.value = setOf(entry("Calendar").pkg)
-        host.setMode(mode()); start(); shot("mode-home")
-    }
-    @Test fun modes() { host.update { it.copy(modes = listOf(mode().mode)) }; open("Modes"); shot("modes") }
-    @Test fun modeEdit() { host.update { it.copy(modes = listOf(mode().mode)) }; open("Modes", "Work"); shot("mode-edit") }
-    @Test fun closedApp() { compose.mainClock.autoAdvance = false; pause(Prompt.Closed("ig", "Work", null), wait = 15); compose.mainClock.advanceTimeBy(900); shot("closed") }
     @Test fun limits() {
         host.update { it.copy(timed = setOf(entry("Instagram").pkg), budgets = mapOf(entry("Instagram").pkg to 30, entry("YouTube").pkg to 60)) }
         open("Time limits"); shot("limits")

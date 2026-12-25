@@ -2,11 +2,12 @@
 
 # Plain (working name)
 
-A text-only Android home screen that helps you use your phone on purpose: a clock with a battery
-ring, your apps as words, and a say in when apps and notifications may interrupt you.
+A text-only Android home screen that helps you use your phone on purpose: a clock, a battery
+gauge, a vertical list of favourite apps, and a say in when apps and notifications may interrupt you.
 
+- **All apps.** Swipe right to browse a single alphabetical list. Swipe up to search. Change either gesture in Settings → Gestures.
+- **Bottom bar.** Tap today’s screen time for the app breakdown. Hold any shortcut to change it, or use Settings → Gestures → Bottom bar.
 - **Time limits.** "How long?" before the apps that eat your time, and minutes a day for each of them.
-- **Modes.** Work, Evening, Sleep or your own: other apps on home, some apps closed, notifications held. By hand or on a schedule.
 - **Quiet deliveries.** Notifications can wait and arrive together. Calls, alarms, navigation and sign-in codes always get through.
 - **Folders.** A few apps behind one word on home. They open as a small card.
 - **Leaving is the easy part.** The bright button always closes; more time is small and dim.
@@ -16,9 +17,8 @@ ring, your apps as words, and a say in when apps and notifications may interrupt
 Runs on Android 8 and later, on phones, tablets and foldables, in English and Spanish.
 
 <p>
-<img src="app/src/test/screenshots/home.png" width="200" alt="Home screen: a clock ring and app names as text">
+<img src="app/src/test/screenshots/home.png" width="200" alt="Home screen: a stacked digital clock and a single column of app names">
 <img src="app/src/test/screenshots/ask-again.png" width="200" alt="Asking how long, with time spent today and this week">
-<img src="app/src/test/screenshots/mode-home.png" width="200" alt="Home in Work mode, with its own apps">
 <img src="app/src/test/screenshots/today.png" width="200" alt="Time spent today and this week">
 </p>
 
@@ -28,12 +28,11 @@ Early version: tested automatically, not yet on many real phones.
 
 | Path (under `app/src/main/java/app/plain`) | What it does |
 |---|---|
-| `core/` | Every decision, free of Android types: limits, modes, which notifications wait, time spent, search |
+| `core/` | Every decision, free of Android types: limits, which notifications wait, time spent, search |
 | `data/` | The app list, preferences, crash-safe JSON files |
 | `ui/` | All screens |
 | `service/PlainService.kt` | Accessibility service: which app is in front, and lock screen |
 | `service/QuietService.kt` | Notification listener: holds notifications with Android's own snooze, so nothing is copied |
-| `service/ModeTile.kt` | Quick Settings tile for modes |
 | `PauseActivity.kt` | "How long?" / "Time's up" over an app opened from elsewhere |
 
 ## Commands

@@ -15,7 +15,6 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
-import app.plain.core.MODE_HOLD_MS
 import app.plain.core.Note
 import app.plain.core.Verdict
 import app.plain.core.delivering
@@ -26,7 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -50,11 +49,11 @@ class QuietService : NotificationListenerService() {
         scope?.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
             it.launch {
-                combine(model.prefs, model.mode) { p, m -> p.quiet.on || m?.mode?.quiet == true }
+                model.prefs.map { p -> p.quiet.on }
                     .distinctUntilChanged().collect(::hold)
             }
             it.launch {
-                combine(model.prefs, model.mode) { p, m -> p.quiet to m }.distinctUntilChanged().collect { release() }
+                model.prefs.map { p -> p.quiet }.distinctUntilChanged().collect { release() }
             }
         }
         updateDots()
@@ -81,7 +80,7 @@ class QuietService : NotificationListenerService() {
         val mine = snoozedNotifications.orEmpty().filter { it.key.hashCode() in model.held }
         model.held = mine.mapTo(HashSet()) { it.key.hashCode() }
         mine.forEach {
-            if (judge(note(it), model.prefs.value.quiet, model.mode.value, now) == Verdict.Pass) snoozeNotification(it.key, RELEASE_MS)
+            if (judge(note(it), model.prefs.value.quiet, now) == Verdict.Pass) snoozeNotification(it.key, RELEASE_MS)
         }
     }
 
@@ -91,7 +90,7 @@ class QuietService : NotificationListenerService() {
         val quiet = model.prefs.value.quiet
         val now = LocalDateTime.now()
         model.held -= sbn.key.hashCode()
-        when (val verdict = judge(note(sbn), quiet, model.mode.value, now, modeHoldMs)) {
+        when (val verdict = judge(note(sbn), quiet, now)) {
             Verdict.Pass -> if (!sbn.isGroupSummary()) alert(sbn, ranking, quiet.on && delivering(quiet.times, now))
             Verdict.Drop -> attempt { cancelNotification(sbn.key) }
             is Verdict.Hold -> attempt {
@@ -183,8 +182,6 @@ class QuietService : NotificationListenerService() {
     companion object {
         private const val RELEASE_MS = 500L
 
-        /** Before Android 12 a held notification cannot be given back early, so there it is held in short stretches. */
-        private val modeHoldMs = if (Build.VERSION.SDK_INT >= 31) MODE_HOLD_MS else 15 * 60_000L
         private const val DELIVERY_SOUND_GAP_MS = 5 * 60_000L
         private var current: QuietService? = null
 

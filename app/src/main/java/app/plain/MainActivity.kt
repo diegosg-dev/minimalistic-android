@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override val prefs get() = model.prefs
     override val catalog get() = model.catalog
-    override val mode get() = model.mode
+    override val usageDay get() = model.usageDay
     override val waiting get() = model.waiting
     override val exempt get() = model.exempt
 
@@ -133,8 +133,6 @@ class MainActivity : ComponentActivity(), LauncherHost {
     override fun sessionLeft(pkg: String) = model.sessions.remaining(pkg, SystemClock.elapsedRealtime())
     override fun startSession(pkg: String, minutes: Int, extra: Boolean) = model.startSession(pkg, minutes, extra)
     override fun declined(pkg: String) = model.declined(pkg)
-    override fun startMode(id: String, until: Long?) = model.startMode(id, until)
-    override fun endMode() = model.endMode()
     override fun review() = model.review()
     override fun clearUsage() = model.clearUsage()
     override fun shortcuts(app: AppEntry) = model.shortcutsOf(app)

@@ -1,6 +1,5 @@
 package app.plain
 
-import app.plain.core.ActiveMode
 import app.plain.core.AppDay
 import app.plain.core.AppEntry
 import app.plain.core.Catalog
@@ -19,7 +18,7 @@ import app.plain.ui.LauncherHost
 import app.plain.ui.SystemPage
 import kotlinx.coroutines.flow.MutableStateFlow
 
-val christmas = HomeInfo("3:40", "Friday, 25th December", 58)
+val christmas = HomeInfo("3:40", "Friday, 25th December", 58, monthDay = "25 December")
 
 private val names = listOf(
     "AliExpress", "Amazon Alexa", "Amazon Shopping", "Authenticator", "Booking", "Calculator", "Calendar", "Chrome",
@@ -31,7 +30,7 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     val entries = names.map { entry(it) }
     override val prefs = MutableStateFlow(initial)
     override val catalog = MutableStateFlow<Catalog>(buildCatalog(entries, initial))
-    override val mode = MutableStateFlow<ActiveMode?>(null)
+    override val usageDay = MutableStateFlow(Day())
     override val waiting = MutableStateFlow<Set<String>>(emptySet())
     override val exempt = setOf(entry("Contacts").pkg)
     val log = mutableListOf<String>()
@@ -52,28 +51,16 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     }
 
     private fun rebuild() {
-        val home = mode.value?.mode?.home?.ifEmpty { null } ?: prefs.value.favourites
-        catalog.value = buildCatalog(entries, prefs.value, home)
-    }
-
-    fun setMode(active: ActiveMode?) {
-        mode.value = active
-        rebuild()
+        catalog.value = buildCatalog(entries, prefs.value)
     }
 
     override fun changeRules(change: (Rules) -> Rules) = update { it.withRules(now, change) }
     override fun promptBefore(pkg: String): Prompt? =
-        SessionTracker(if (running) mapOf(pkg to 1_000L) else emptyMap()).opening(pkg, 0, Limits(prefs.value.rules, mode.value, exempt) { use.ms })
+        SessionTracker(if (running) mapOf(pkg to 1_000L) else emptyMap()).opening(pkg, 0, Limits(prefs.value.rules, exempt) { use.ms })
     override fun useToday(pkg: String) = use
     override fun spent(pkg: String) = time
     override fun sessionLeft(pkg: String) = if (running && pkg in prefs.value.timed) 6 * 60_000L else null
     override fun declined(pkg: String) { log += "declined $pkg" }
-    override fun startMode(id: String, until: Long?): Boolean {
-        log += "mode $id"
-        setMode(prefs.value.rules.mode(id)?.let { ActiveMode(it, until) })
-        return true
-    }
-    override fun endMode(): Boolean { log += "mode end"; setMode(null); return true }
     override fun review() = history
     override fun clearUsage() { log += "clear" }
     override fun shortcuts(app: AppEntry) = offered

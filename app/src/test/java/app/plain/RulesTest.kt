@@ -1,44 +1,34 @@
 package app.plain
 
-import app.plain.core.ActiveMode
 import app.plain.core.AppDay
 import app.plain.core.Arrival
 import app.plain.core.Day
 import app.plain.core.Limits
-import app.plain.core.Mode
-import app.plain.core.ModeRun
 import app.plain.core.Note
 import app.plain.core.Prefs
 import app.plain.core.Prompt
 import app.plain.core.Quiet
 import app.plain.core.Rules
-import app.plain.core.Schedule
 import app.plain.core.SessionTracker
 import app.plain.core.UsageLog
 import app.plain.core.Verdict
-import app.plain.core.activeMode
-import app.plain.core.isFixed
 import app.plain.core.judge
 import app.plain.core.looksLikeCode
 import app.plain.core.msToNext
-import app.plain.core.nextModeChange
 import app.plain.core.review
 import app.plain.core.waitFor
 import java.time.LocalDateTime
-import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Limits, modes, counting and deliveries: every decision, without Android. */
+/** Limits, counting and deliveries: every decision, without Android. */
 class RulesTest {
     private val minute = 60_000L
     private val day = 24 * 60 * minute
-    private val madrid = ZoneId.of("Europe/Madrid")
     private fun at(text: String) = LocalDateTime.parse(text)
-    private fun ms(text: String) = at(text).atZone(madrid).toInstant().toEpochMilli()
 
     // ---- Slow to loosen ----
 
@@ -81,71 +71,18 @@ class RulesTest {
         assertEquals(setOf("ig", "yt"), first.withoutWanted().chosen.timed)
     }
 
-    @Test fun modesCannotBeUsedToGetAroundIt() {
-        val work = Mode("work", "Work", closed = setOf("ig"), schedule = Schedule(setOf(1), 540, 1020))
-        val p = Prefs(modes = listOf(work), slowToLoosen = true)
-        assertEquals(listOf(work), p.withRules(0) { it.withoutMode("work") }.modes)
-        val edited = p.withRules(0) { it.withMode(work.copy(name = "Job", closed = setOf("yt"), schedule = null)) }.modes.single()
-        assertEquals("Job", edited.name)
-        assertEquals(setOf("ig", "yt"), edited.closed)
-        assertEquals(work.schedule, edited.schedule)
-        assertTrue(ActiveMode(work, 5).isFixed(p.rules))
-        assertFalse(ActiveMode(work, null).isFixed(p.rules))
-    }
-
-    // ---- Modes ----
-
-    private val work = Mode("work", "Work", schedule = Schedule(Schedule.WEEKDAYS, 9 * 60, 17 * 60))
-    private val sleep = Mode("sleep", "Sleep", schedule = Schedule(setOf(5), 22 * 60, 7 * 60))
-
-    @Test fun schedulesIncludingOvernight() {
-        fun on(t: String) = activeMode(listOf(work, sleep), null, ms(t), madrid)
-        assertNull(on("2026-12-25T08:59"))
-        assertEquals(ActiveMode(work, ms("2026-12-25T17:00")), on("2026-12-25T09:00"))
-        assertNull(on("2026-12-25T17:00"))
-        assertEquals(ActiveMode(sleep, ms("2026-12-26T07:00")), on("2026-12-25T23:30"))
-        assertEquals("sleep", on("2026-12-26T06:59")?.mode?.id)
-        assertNull(on("2026-12-26T07:00"))
-        assertNull("Saturday night is not chosen", on("2026-12-26T23:00"))
-    }
-
-    @Test fun theUsersChoiceWinsUntilItRunsOut() {
-        val now = ms("2026-12-25T10:00")
-        val modes = listOf(work, sleep)
-        assertEquals("sleep", activeMode(modes, ModeRun("sleep", now + 5), now, madrid)?.mode?.id)
-        assertEquals("work", activeMode(modes, ModeRun("sleep", now), now, madrid)?.mode?.id)
-        assertNull(activeMode(modes, ModeRun(null, ms("2026-12-25T17:00")), now, madrid))
-        assertEquals("a removed mode is ignored", "work", activeMode(modes, ModeRun("gone"), now, madrid)?.mode?.id)
-    }
-
-    @Test fun wakesForTheNextChange() {
-        assertEquals(ms("2026-12-25T09:00"), nextModeChange(listOf(work, sleep), null, ms("2026-12-25T08:00"), madrid))
-        assertEquals(ms("2026-12-25T17:00"), nextModeChange(listOf(work, sleep), null, ms("2026-12-25T09:00"), madrid))
-        assertEquals(ms("2026-12-28T09:00"), nextModeChange(listOf(work), null, ms("2026-12-25T17:00"), madrid))
-        assertNull(nextModeChange(emptyList(), ModeRun("x"), 0, madrid))
-    }
-
-    @Test fun clocksGoingForwardOrBackKeepLocalHours() {
-        val night = listOf(Mode("n", "N", schedule = Schedule(Schedule.EVERY_DAY, 22 * 60, 7 * 60)))
-        // Both nights in which Madrid changes its clocks in 2026.
-        assertEquals(ms("2026-03-29T07:00"), activeMode(night, null, ms("2026-03-28T23:00"), madrid)?.until)
-        assertEquals(ms("2026-10-25T07:00"), activeMode(night, null, ms("2026-10-24T23:00"), madrid)?.until)
-    }
-
     // ---- What stands in the way ----
 
-    private fun prompt(rules: Rules, mode: ActiveMode? = null, used: Long = 0, exempt: Set<String> = emptySet(), session: Long? = null) =
-        SessionTracker(session?.let { mapOf("ig" to it) }.orEmpty()).opening("ig", 1_000, Limits(rules, mode, exempt) { used })
+    private fun prompt(rules: Rules, used: Long = 0, exempt: Set<String> = emptySet(), session: Long? = null) =
+        SessionTracker(session?.let { mapOf("ig" to it) }.orEmpty()).opening("ig", 1_000, Limits(rules, exempt) { used })
 
     @Test fun strongestReasonFirstAndARunningSessionWins() {
         val rules = Rules(timed = setOf("ig"), budgets = mapOf("ig" to 10))
-        val closed = ActiveMode(work.copy(closed = setOf("ig")), 9)
-        assertEquals(Prompt.Closed("ig", "Work", 9), prompt(rules, closed, 10 * minute))
         assertEquals(Prompt.LimitUp("ig"), prompt(rules, used = 10 * minute))
         assertEquals(Prompt.Ask("ig"), prompt(rules, used = 9 * minute))
         assertEquals("an old session is a fresh start", Prompt.Ask("ig"), prompt(rules, session = 500))
-        assertNull(prompt(rules, closed, 10 * minute, session = 2_000))
-        assertNull(prompt(rules, closed, 10 * minute, exempt = setOf("ig")))
+        assertNull(prompt(rules, 10 * minute, session = 2_000))
+        assertNull(prompt(rules, 10 * minute, exempt = setOf("ig")))
         assertNull(prompt(Rules()))
     }
 
@@ -195,24 +132,22 @@ class RulesTest {
     private val noon = at("2026-12-25T12:00:00")
 
     @Test fun laterWaitsForTheNextDeliveryAndThenPasses() {
-        assertEquals(Verdict.Hold(60 * minute + 3_000), judge(Note("shop", "Sale"), quiet, null, noon))
-        assertEquals(Verdict.Pass, judge(Note("shop", "Sale"), quiet, null, at("2026-12-25T13:00:03")))
-        assertEquals(Verdict.Pass, judge(Note("shop", "Sale"), quiet, null, at("2026-12-25T13:04:59")))
-        assertTrue(judge(Note("shop", "Sale"), quiet, null, at("2026-12-25T13:05:00")) is Verdict.Hold)
-        assertEquals(Verdict.Drop, judge(Note("spam", "Hi"), quiet, null, noon))
-        assertEquals(Verdict.Pass, judge(Note("chat", "Ana"), quiet, null, noon))
-        assertEquals(Verdict.Pass, judge(Note("shop"), quiet.copy(on = false), null, noon))
+        assertEquals(Verdict.Hold(60 * minute + 3_000), judge(Note("shop", "Sale"), quiet, noon))
+        assertEquals(Verdict.Pass, judge(Note("shop", "Sale"), quiet, at("2026-12-25T13:00:03")))
+        assertEquals(Verdict.Pass, judge(Note("shop", "Sale"), quiet, at("2026-12-25T13:04:59")))
+        assertTrue(judge(Note("shop", "Sale"), quiet, at("2026-12-25T13:05:00")) is Verdict.Hold)
+        assertEquals(Verdict.Drop, judge(Note("spam", "Hi"), quiet, noon))
+        assertEquals(Verdict.Pass, judge(Note("chat", "Ana"), quiet, noon))
+        assertEquals(Verdict.Pass, judge(Note("shop"), quiet.copy(on = false), noon))
         assertEquals((13 * 60 + 1) * minute, msToNext(listOf(480), at("2026-12-25T18:59:03")))
     }
 
     @Test fun whatMattersAlwaysGetsThrough() {
         val strict = quiet.copy(others = Arrival.Never)
-        val mode = ActiveMode(work.copy(quiet = true), null)
         for (note in listOf(
             Note("bank", "Bank", "Your code is 482913"), Note("clock", urgent = true), Note("bank", redacted = true), Note("shop", summary = true),
-        )) assertEquals(note.toString(), Verdict.Pass, judge(note, strict, mode, noon))
-        assertEquals(Verdict.Pass, judge(Note("chat", "Ana"), strict.copy(people = setOf("chat|Ana")), mode, noon))
-        assertTrue(judge(Note("chat", "Ana"), quiet, mode, noon) is Verdict.Hold)
+        )) assertEquals(note.toString(), Verdict.Pass, judge(note, strict, noon))
+        assertEquals(Verdict.Pass, judge(Note("chat", "Ana"), strict.copy(people = setOf("chat|Ana")), noon))
     }
 
     @Test fun recognisesSignInCodes() {

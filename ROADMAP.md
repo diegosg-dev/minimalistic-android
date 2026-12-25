@@ -8,7 +8,6 @@ One promise: **you decide when your phone gets your attention.** Everything serv
 |---|---|
 | "How long?" with one tap, and an easy way out | built |
 | Minutes a day per app | built |
-| Modes: own home apps, closed apps, held notifications, schedules, Quick Settings tile | built |
 | Quiet deliveries, with calls, alarms and sign-in codes always let through | built |
 | Looser limits can wait a day | built |
 | Today and the last seven days, counted on the phone | built |
@@ -21,12 +20,9 @@ One promise: **you decide when your phone gets your attention.** Everything serv
 ## 1.1: what daily use asks for first
 
 - More languages: Portuguese, German, French
-- Grey screen as part of a mode (Android 15 and later)
-- Work profile apps in modes
 
 ## Later, if people ask
 
-- A mode that starts at a place or with a Bluetooth device
 - A widget page
 
 ## Not planned

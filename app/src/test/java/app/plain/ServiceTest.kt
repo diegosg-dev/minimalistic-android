@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 import androidx.test.core.app.ApplicationProvider
-import app.plain.core.Mode
 import app.plain.service.PlainService
 import java.time.Duration
 import org.junit.After
@@ -122,18 +121,6 @@ class ServiceTest {
         assertEquals("limit", shown()?.getStringExtra("kind"))
         app.model.clearUsage()
         assertEquals(5, app.model.usage.of(insta).minutes)
-    }
-
-    @Test fun startingAModeClosesTheAppInFront() {
-        app.model.changeRules { it.copy(timed = emptySet()).withMode(Mode("work", "Work", closed = setOf(insta))) }
-        window(insta)
-        assertNull(shown())
-        app.model.startMode("work", null)
-        val intent = shown()
-        assertEquals("closed", intent?.getStringExtra("kind"))
-        assertEquals("Work", intent?.getStringExtra("mode"))
-        app.model.endMode()
-        assertNull(shown())
     }
 
     @Test fun phoneAndSettingsCanNeverBeLimited() {
