@@ -79,6 +79,13 @@ class BlockTest {
         assertTrue(p.copy(autoClose = true).withRules(now) { it.copy(autoClose = false) }.autoClose)
     }
 
+    @Test fun takingBackABlockOfAllLeavesALongerOne() {
+        val rules = Rules().withBlock(setOf("ig"), now + 3 * day).withBlock(setOf("ig", "tt", "yt"), now + hour)
+        assertEquals(mapOf("ig" to now + 3 * day), rules.withoutBlock(setOf("ig", "tt", "yt")).blockedUntil)
+        assertTrue(rules.withoutBlock(setOf("ig")).withoutBlock(setOf("tt", "yt")).blockedUntil.isEmpty())
+        assertEquals(rules, rules.withoutBlock(setOf("other")))
+    }
+
     @Test fun aNameChangesNothingElse() {
         val hours = Hours("n", apps = setOf("ig"))
         val p = Prefs(hours = listOf(hours), slowToLoosen = true).withRules(now) { it.withHours(hours.copy(name = "Sleep")) }

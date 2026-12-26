@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import app.plain.core.Prompt
 import app.plain.core.pastLimit
 import app.plain.core.waitFor
+import app.plain.service.inCall
 import app.plain.service.leaveInside
 import app.plain.ui.PauseScreen
 import app.plain.ui.PlainTheme
@@ -31,6 +32,7 @@ class PauseActivity : ComponentActivity() {
         val clear = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(clear, clear)
         prompt = intent.prompt() ?: return finish()
+        open = this
         setContent {
             val prefs by model.prefs.collectAsState()
             BackHandler { leave() }
@@ -73,6 +75,7 @@ class PauseActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible = true
+        if (inCall()) stepAside()
     }
 
     /** In split screen this stays resumed while the app beside it is used. */
@@ -94,6 +97,11 @@ class PauseActivity : ComponentActivity() {
         // Never linger behind other apps. The service asks again when the timed app is back in front;
         // asking from here would race with the user going home.
         if (!isChangingConfigurations) finish()
+    }
+
+    override fun onDestroy() {
+        if (open === this) open = null
+        super.onDestroy()
     }
 
     private fun leave() {
@@ -119,6 +127,14 @@ class PauseActivity : ComponentActivity() {
         /** Whether the question is in front of everything else. */
         var visible = false
             private set
+
+        private var open: PauseActivity? = null
+
+        /** Leads back to the app underneath, without counting as an answer. */
+        fun stepAside() {
+            visible = false
+            open?.finish()
+        }
 
         fun show(context: Context, prompt: Prompt) {
             context.startActivity(

@@ -161,6 +161,8 @@ private sealed interface Layer {
 
     data object Home : Page { override val depth = 0 }
     data object Settings : Page { override val depth = 1 }
+    /** Waits under the choice of the first apps, and comes up when that is done. */
+    data object Start : Page { override val depth = 3 }
     data class Sub(val target: SettingsTarget) : Page {
         override val depth = when (target) {
             SettingsTarget.Gestures, SettingsTarget.HomeApps, SettingsTarget.More -> 2
@@ -186,8 +188,8 @@ private sealed interface Layer {
     /** Without an [id] this is a new folder. */
     data class FolderName(val id: String?) : Panel
     data class LimitsOf(val app: AppItem) : Panel
-    /** Everything in [places] at once: an app, or what is in a folder. */
-    data class Block(val name: String, val places: Set<String>) : Panel
+    /** Everything in [places] at once: an app, what is in a folder or, without a [name], all distracting apps. */
+    data class Block(val name: String?, val places: Set<String>) : Panel
     data class HoursName(val key: String) : Panel
     /** Over the card or page that offered it. */
     class CustomTime(val custom: Custom) : Panel
@@ -253,7 +255,10 @@ fun LauncherRoot(
     }
     LaunchedEffect(homePresses) {
         if (homePresses > 0) {
+            // Pressing home is as good as "Done" for the first apps.
+            val start = Layer.Start in layers && layers.lastOrNull() != Layer.Start && host.prefs.value.favourites.isNotEmpty()
             layers.clear()
+            if (start) layers.add(Layer.Start)
             panes.animateTo(false)
         }
     }
@@ -262,6 +267,8 @@ fun LauncherRoot(
     fun back() {
         val left = layers.removeLastOrNull()
         if (left == Layer.QuietAccess) afterQuiet = null
+        // No apps were chosen: home still has to be begun with.
+        if (layers.lastOrNull() == Layer.Start && host.prefs.value.favourites.isEmpty()) layers.remove(Layer.Start)
         if (left is Layer.Ask && left.prompt !is Prompt.TimeUp) host.declined(left.app.entry.place)
     }
 
@@ -414,7 +421,10 @@ fun LauncherRoot(
         trigger = ::perform,
         editShortcut = { layers.add(Layer.ActionFor(it)) },
         settings = { layers.add(Layer.Settings) },
-        chooseApps = { layers.add(Layer.Sub(SettingsTarget.HomeApps)) },
+        chooseApps = {
+            if (prefs.chosen.limited.isEmpty() && prefs.picked == null) layers.add(Layer.Start)
+            layers.add(Layer.Sub(SettingsTarget.HomeApps))
+        },
         openList = { panes.openWith(keyboard = prefs.listKeyboard) },
     )
     val limitsOff = !accessEnabled && prefs.rules.limited.isNotEmpty()
@@ -498,6 +508,10 @@ fun LauncherRoot(
                         prefs, catalog, accessEnabled, quietAllowed, today?.ms,
                         open = ::go, onBack = ::back,
                     )
+                    Layer.Start -> StartPage(
+                        prefs, catalog, slowable, onApps = { go(SettingsTarget.SlowApps) },
+                        onLevel = { layers.remove(Layer.Start); slowTo(it) }, ::back,
+                    )
                     is Layer.Sub -> when (shown.target) {
                         SettingsTarget.Gestures -> GesturesPage(prefs, catalog, host::update, { layers.add(Layer.ActionFor(it)) }, ::back)
                         SettingsTarget.HomeApps -> HomeAppsPage(
@@ -535,7 +549,7 @@ fun LauncherRoot(
                             // Like any level it is on once it is tapped. What still needs an answer goes over the page with the numbers.
                             onTune = { go(SettingsTarget.Tune); if (prefs.chosen.timed.isEmpty()) slowTo(null) }, onApp = ::toggleSlow,
                             onAdd = { go(SettingsTarget.SlowApps) }, onSite = { layers.add(Layer.AddSite(SiteUse.Slow)) },
-                            onOpen = { layers.add(Layer.LimitsOf(it)) }, now = host::now, keepStrict, ::back,
+                            onOpen = { layers.add(Layer.LimitsOf(it)) }, onBlockAll = { layers.add(Layer.Block(null, it)) }, now = host::now, keepStrict, ::back,
                         )
                         SettingsTarget.Tune -> TunePage(prefs, quietAllowed, changeLimits, ::custom, onLine = { on -> host.update { it.copy(timeLine = on) } }, onQuiet = { withQuiet { } }, onPip = host::openPip, keepStrict, ::back)
                         SettingsTarget.SlowApps -> {

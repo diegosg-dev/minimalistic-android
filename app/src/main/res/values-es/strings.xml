@@ -366,6 +366,19 @@
     <string name="unblock">Desbloquear</string>
     <string name="keep_blocked">Mantener el bloqueo</string>
     <string name="blocked_now">Bloqueadas ahora</string>
+    <string name="block_all">Bloquear todas durante…</string>
+    <string name="block_all_row">Todas las apps y sitios web activados abajo</string>
+    <string name="block_all_title">Bloquear todas las apps que distraen</string>
+    <string name="keep_all_blocked">Mantenerlas bloqueadas</string>
+    <string name="all_blocked">Todas las apps que distraen están bloqueadas</string>
+    <plurals name="block_all_note">
+        <item quantity="one">Si necesitas una, puedes abrirla durante %1$d minuto tras una espera.</item>
+        <item quantity="many">Si necesitas una, puedes abrirla durante %1$d minutos tras una espera.</item>
+        <item quantity="other">Si necesitas una, puedes abrirla durante %1$d minutos tras una espera.</item>
+    </plurals>
+    <string name="start_note">Plain puede hacer una pausa antes de abrir estas apps y limitar el tiempo que pasas en ellas.</string>
+    <string name="start_level">Lo estricto que será</string>
+    <string name="start_later">Puedes cambiarlo cuando quieras en los ajustes. Para abrirlos, mantén pulsado un hueco en inicio.</string>
     <string name="every_week">Cada semana</string>
     <string name="name">Nombre</string>
     <string name="add_site">Añadir un sitio web</string>
@@ -390,9 +403,9 @@
         <item quantity="other">%1$d días</item>
     </plurals>
     <plurals name="block_note">
-        <item quantity="one">Si la necesitas, puedes abrirla %1$d minuto después de una espera.</item>
-        <item quantity="many">Si la necesitas, puedes abrirla %1$d minutos después de una espera.</item>
-        <item quantity="other">Si la necesitas, puedes abrirla %1$d minutos después de una espera.</item>
+        <item quantity="one">Si la necesitas, puedes abrirla durante %1$d minuto tras una espera.</item>
+        <item quantity="many">Si la necesitas, puedes abrirla durante %1$d minutos tras una espera.</item>
+        <item quantity="other">Si la necesitas, puedes abrirla durante %1$d minutos tras una espera.</item>
     </plurals>
     <string name="own_limits_note">Toca un nombre para ponerle su propia pausa y tiempo al día, o para bloquearla.</string>
     <string name="apps_and_sites">Apps y sitios web</string>

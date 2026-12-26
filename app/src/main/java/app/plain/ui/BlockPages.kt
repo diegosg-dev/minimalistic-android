@@ -48,11 +48,15 @@ fun Rules.blockEnd(places: Set<String>, now: Long): Long? =
 
 /** Shuts something right now, or takes that back. What is easy to reach is always the block, not the way out of it. */
 @Composable
-fun BlockForm(name: String, places: Set<String>, prefs: Prefs, now: Long, onCustom: (Custom) -> Unit, onBlock: (Long) -> Unit, onUnblock: () -> Unit, onClose: () -> Unit) =
+fun BlockForm(
+    /** Null stands for all distracting apps. */
+    name: String?, places: Set<String>, prefs: Prefs, now: Long, onCustom: (Custom) -> Unit, onBlock: (Long) -> Unit, onUnblock: () -> Unit, onClose: () -> Unit,
+) =
     Column(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
         // Decided once: the card must not change into the other one while it leaves.
         val end = remember { prefs.rules.blockEnd(places, now) }
-        val title = stringResource(if (end == null) R.string.block_title else R.string.is_blocked, name)
+        val title = if (name == null) stringResource(if (end == null) R.string.block_all_title else R.string.all_blocked)
+        else stringResource(if (end == null) R.string.block_title else R.string.is_blocked, name)
         CardTitle(
             title,
             Modifier.padding(horizontal = Grid.edge).padding(top = 22.dp, bottom = 4.dp),
@@ -64,7 +68,7 @@ fun BlockForm(name: String, places: Set<String>, prefs: Prefs, now: Long, onCust
                 null, lengths.map { it to Scale.Hours.name(it) }, length, "",
                 onCustom = { onCustom(Custom(title, Scale.Hours, 8, R.string.block_for_time) { onBlock(it * HOUR) }) },
             ) { length = it }
-            Note(pluralStringResource(R.plurals.block_note, Rules.EXTRA, Rules.EXTRA))
+            Note(pluralStringResource(if (name == null) R.plurals.block_all_note else R.plurals.block_note, Rules.EXTRA, Rules.EXTRA))
             PillButton(stringResource(R.string.block_for_time, Scale.Hours.name(length)), button) { onBlock(length * HOUR) }
         } else {
             Note(stringResource(R.string.closed_until, momentText(end, now)))
@@ -74,7 +78,7 @@ fun BlockForm(name: String, places: Set<String>, prefs: Prefs, now: Long, onCust
             Box(Modifier.fillMaxWidth().padding(horizontal = Grid.edge).heightIn(min = 72.dp), Alignment.Center) {
                 if (waiting) WaitBar(left, UNBLOCK_WAIT) else SoftButton(stringResource(R.string.unblock), Modifier.fillMaxWidth(), onUnblock)
             }
-            PillButton(stringResource(R.string.keep_blocked), button, onClick = onClose)
+            PillButton(stringResource(if (name == null) R.string.keep_all_blocked else R.string.keep_blocked), button, onClick = onClose)
         }
     }
 

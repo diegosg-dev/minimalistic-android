@@ -9,7 +9,8 @@ gauge, a vertical list of favourite apps, and a say in when apps and notificatio
 - **Bottom bar.** Tap today’s screen time for the app breakdown. Hold any shortcut to change it, or use Settings → Gestures → Bottom bar.
 - **Distracting apps.** One tap on a level sets it up for the usual time-wasters. *Light* is a 10 second pause, shown as a bar that runs out, then one time to say yes to. *Medium* adds up to 30 minutes per visit and an hour a day per app. *Strict* pauses for 20 seconds, allows 15 minutes per visit and 30 a day, and blocks the app for 30 minutes after each visit. *Custom* takes any numbers of your own, and an app can have a pause and a limit of its own. After a long session the next offer is about half as long. Off by default.
 - **Time left.** While a chosen time runs, a thin line at the top of the app closes in on its middle. Custom can turn it off, or have the app close by itself at the end.
-- **Block for…** Hold an app or a folder to shut it for an hour, four hours, a day or a week. Unblocking takes a 30 second wait, or a day with “Wait a day to loosen limits”.
+- **Block for…** Hold an app or a folder to shut it for an hour, four hours, a day or a week. Distracting apps → Block all for… does it for all of them at once. Unblocking takes a 30 second wait, or a day with “Wait a day to loosen limits”.
+- **Calls get through.** While an app rings or has a call going on, nothing stands in front of it, even if it is blocked.
 - **Daily limits.** Give any app a number of minutes a day. When time is up, five more take a pause that grows each time, or turn on “Block the app” in Distracting apps → Custom. With that on, a daily limit holds until tomorrow.
 - **The week.** On Sundays one line under the clock says how the last seven days compare with the seven before. Tap it for the days and the apps that changed most.
 - **Floating video.** Distracting apps → Custom leads to Android’s picture-in-picture switches. With accessibility and notification access, Plain also pauses the expired app’s player, and pauses it again if it is resumed. A player that ignores pause requests keeps going.
@@ -42,6 +43,7 @@ Early version: tested automatically, not yet on many real phones.
 | `service/PlainService.kt` | Accessibility service: which app is in front, and lock screen |
 | `service/ShortsService.kt` | A second, optional accessibility service: whether the short video player is open |
 | `service/SiteService.kt` | A third, optional one: whether a limited website is in the address bar |
+| `service/Calls.kt` | Whether an app is ringing or in a call, so that no limit covers it |
 | `service/TimeLine.kt` | The line that shows how much time is left |
 | `service/QuietService.kt` | Notification listener: holds notifications with Android's own snooze, so nothing is copied |
 | `PauseActivity.kt` | "How long?" / "Time's up" over an app opened from elsewhere |

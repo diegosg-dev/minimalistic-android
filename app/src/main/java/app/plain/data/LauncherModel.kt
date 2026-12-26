@@ -37,6 +37,7 @@ import app.plain.core.UsageLog
 import app.plain.core.buildCatalog
 import app.plain.core.ownerOf
 import app.plain.core.review
+import app.plain.service.inCall
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -236,6 +237,8 @@ class LauncherModel(
     fun promptBefore(pkg: String): Prompt? {
         catchUp()
         settleUsage()
+        // Back to the call from home. The service looks again once it is over.
+        if (context.inCall()) return null
         return sessions.opening(pkg, SystemClock.elapsedRealtime(), limits())
     }
 

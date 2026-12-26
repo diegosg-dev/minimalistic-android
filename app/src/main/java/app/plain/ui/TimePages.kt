@@ -124,7 +124,7 @@ fun levelName(level: Level?): String = stringResource(
 fun SlowPage(
     prefs: Prefs, catalog: Catalog, installed: Set<String>, off: List<Notice>,
     onOff: () -> Unit, onLevel: (Level) -> Unit, onTune: () -> Unit, onApp: (String) -> Unit, onAdd: () -> Unit,
-    onSite: () -> Unit, onOpen: (AppItem) -> Unit, now: () -> Long, onKeep: () -> Unit, onBack: () -> Unit,
+    onSite: () -> Unit, onOpen: (AppItem) -> Unit, onBlockAll: (Set<String>) -> Unit, now: () -> Long, onKeep: () -> Unit, onBack: () -> Unit,
 ) {
     val rules = prefs.chosen
     val on = rules.timed.isNotEmpty()
@@ -144,6 +144,14 @@ fun SlowPage(
         val own = rules.level == null
         PickRow(levelName(null), on && own, if (own) frictionSummary(rules.friction, rules.block) else stringResource(R.string.tune_note), onClick = onTune)
 
+        if (picks.isNotEmpty()) {
+            Hairline(Modifier.padding(horizontal = Grid.edge, vertical = 10.dp))
+            NavRow(
+                stringResource(R.string.block_all), prefs.rules.blockEnd(picks, now())?.let { stringResource(R.string.until, momentText(it, now())) },
+                stringResource(R.string.block_all_row),
+            ) { onBlockAll(picks) }
+        }
+
         Section(stringResource(R.string.apps_and_sites))
         Note(stringResource(R.string.own_limits_note))
         apps.forEach { app ->
@@ -153,6 +161,24 @@ fun SlowPage(
         }
         NavRow(stringResource(R.string.add_app), onClick = onAdd)
         ActionRow(stringResource(R.string.add_site), onClick = onSite)
+    }
+}
+
+/** Once, after the first apps were chosen: what Plain is for, and one tap to begin. */
+@Composable
+fun StartPage(prefs: Prefs, catalog: Catalog, installed: Set<String>, onApps: () -> Unit, onLevel: (Level) -> Unit, onBack: () -> Unit) {
+    val picks = prefs.slowed(installed)
+    val names = catalog.packages.filter { it.entry.place in picks }.map { it.name } + catalog.sites(picks).map { it.name }
+    ScrollPage(stringResource(R.string.slow_down), onBack) {
+        Note(stringResource(R.string.start_note))
+        Section(stringResource(R.string.apps_section))
+        NavRow(if (names.isEmpty()) stringResource(R.string.choose_apps) else names.joinToString(", "), onClick = onApps)
+        Section(stringResource(R.string.start_level))
+        Level.entries.forEach { level ->
+            PickRow(levelName(level), false, frictionSummary(level.friction, level.block), enabled = picks.isNotEmpty()) { onLevel(level) }
+        }
+        PillButton(stringResource(R.string.not_now), Modifier.fillMaxWidth().padding(horizontal = Grid.edge).padding(top = 22.dp, bottom = 10.dp), onClick = onBack)
+        Note(stringResource(R.string.start_later))
     }
 }
 

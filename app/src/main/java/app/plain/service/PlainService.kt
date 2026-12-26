@@ -32,6 +32,15 @@ class PlainService : AccessibilityService() {
     private val line = TimeLine(this)
     private val notice = Notice(this)
     private val warn = Runnable { notice.show(resources.getQuantityString(R.plurals.minutes_left, 1, 1)) }
+    private val calls by lazy {
+        Calls(this) { on ->
+            // It may have come to the front a moment before the call could be noticed.
+            if (on) PauseActivity.stepAside()
+            evaluate()
+        }
+    }
+    /** Whether the window in front is one that a call is made in. */
+    private var callScreen = false
     private var receiver: BroadcastReceiver? = null
     private var front: String? = null
     /** The package that really has the screen: a website that was installed as an app is drawn by its browser. */
@@ -57,6 +66,7 @@ class PlainService : AccessibilityService() {
             }
             registerReceiver(it, filter)
         }
+        calls.start()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -66,6 +76,7 @@ class PlainService : AccessibilityService() {
         if (cls == PauseActivity::class.java.name) return
         if (!isActivity(pkg, cls, event.isFullScreen)) return
         front = if (isWebApp(pkg, cls)) model.webAppInFront() ?: pkg else pkg
+        callScreen = isCallScreen(cls)
         val back = pkg != browser
         val fromApp = browser != null && !isHome(browser)
         browser = pkg
@@ -154,6 +165,11 @@ class PlainService : AccessibilityService() {
 
         val now = SystemClock.elapsedRealtime()
         model.settleUsage()
+        // A call always gets through. Its end brings us back here.
+        if (callScreen || calls.now()) {
+            inFront()
+            return false
+        }
         val prompt = model.sessions.prompt(now, model.limits())
         if (prompt != null) {
             covered()
@@ -167,7 +183,7 @@ class PlainService : AccessibilityService() {
             PauseActivity.show(this, prompt)
             return false
         }
-        model.onFront(model.sessions.foreground, owner = model.sessions.within ?: model.sessions.foreground)
+        inFront()
         val running = if (model.prefs.value.timeLine) model.sessions.running(now) else null
         if (running == null) line.hide() else line.show(running.first, running.second)
         model.sessions.nextCheck(now, model.limits())?.let { left ->
@@ -176,6 +192,8 @@ class PlainService : AccessibilityService() {
         }
         return true
     }
+
+    private fun inFront() = model.onFront(model.sessions.foreground, owner = model.sessions.within ?: model.sessions.foreground)
 
     private fun covered(): Boolean {
         model.onFront(null, paused = true)
@@ -211,7 +229,10 @@ class PlainService : AccessibilityService() {
         line.hide()
         notice.hide()
         playback.removeCallbacksAndMessages(null)
-        receiver?.let(::unregisterReceiver)
+        receiver?.let {
+            unregisterReceiver(it)
+            calls.stop()
+        }
         receiver = null
     }
 

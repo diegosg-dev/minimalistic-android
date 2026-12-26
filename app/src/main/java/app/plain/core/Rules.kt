@@ -54,7 +54,11 @@ data class Rules(
     fun withBlock(places: Set<String>, until: Long): Rules =
         copy(blockedUntil = blockedUntil + places.associateWith { maxOf(until, blockedUntil[it] ?: 0) })
 
-    fun withoutBlock(places: Set<String>): Rules = copy(blockedUntil = blockedUntil - places)
+    /** Takes back what was blocked together. An app among [places] that was blocked for longer on its own stays so. */
+    fun withoutBlock(places: Set<String>): Rules {
+        val end = places.mapNotNull(blockedUntil::get).minOrNull()
+        return copy(blockedUntil = blockedUntil - places.filterTo(HashSet()) { blockedUntil[it] == end })
+    }
 
     /** Without blocks that have ended. None lasts longer than can be asked for, even if the clock was wrong. */
     fun current(now: Long): Rules =

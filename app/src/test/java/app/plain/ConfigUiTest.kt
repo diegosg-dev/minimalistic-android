@@ -253,10 +253,61 @@ class ConfigUiTest {
         assertEquals(FakeHost.ids("Booking"), host.prefs.value.favourites)
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitForIdle()
+        // Once: what Plain is for. No is an answer.
+        tap("Not now")
+        assertTrue(host.prefs.value.rules.limited.isEmpty())
         compose.onNodeWithText("3:40").assertIsDisplayed()
         // The closed list holds a second "Booking"; the first is on home.
         compose.onAllNodesWithText("Booking")[0].performClick()
         assertEquals(listOf("launch Booking"), host.log)
+    }
+
+    @Test fun theFirstStartEndsWithALevelAndItsAccess() {
+        host.withYouTube(); host.access = false
+        host.update { Prefs() }
+        start()
+        tap("Choose your apps"); tap("Booking"); tap("Done")
+        compose.onNodeWithText("YouTube").assertIsDisplayed()
+        tap("Medium")
+        assertEquals(setOf("com.google.android.youtube"), host.prefs.value.timed)
+        assertEquals(app.plain.core.Level.Medium, host.prefs.value.rules.level)
+        tap("Open accessibility settings")
+        assertEquals(listOf("access settings"), host.log)
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("3:40").assertIsDisplayed()
+    }
+
+    @Test fun withoutFirstAppsTheFirstStartGoesNoFurther() {
+        host.update { Prefs() }
+        start()
+        tap("Choose your apps"); tap("Done")
+        compose.onNodeWithText("Choose your apps").assertIsDisplayed()
+        // Nothing here that usually distracts: a level needs an app first.
+        tap("Choose your apps"); tap("Booking"); tap("Done"); tap("Medium")
+        assertTrue(host.prefs.value.timed.isEmpty())
+        tap("Choose apps"); tap("AliExpress")
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+        tap("Light")
+        assertEquals(setOf(entry("AliExpress").pkg), host.prefs.value.timed)
+    }
+
+    @Test fun allDistractingAppsAreBlockedAtOnce() {
+        host.withYouTube()
+        val both = setOf("com.google.android.youtube", app.plain.core.Site.key("x.com"))
+        // Also while nothing pauses: the switches say which ones.
+        host.update { it.copy(picked = both) }
+        start(); settings(); tap("Distracting apps")
+        compose.onNodeWithText("Block all for…").performScrollTo()
+        tap("Block all for…"); tap("4 h"); tap("Block for 4 h")
+        assertEquals(both.associateWith { host.now + 4 * 3_600_000L }, host.prefs.value.blockedUntil)
+        assertTrue(host.prefs.value.timed.isEmpty())
+        tap("Block all for…")
+        compose.onNodeWithText("All distracting apps are blocked").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(31_000)
+        tap("Unblock")
+        assertTrue(host.prefs.value.blockedUntil.isEmpty())
     }
 
     @Test fun aFolderIsMadeFilledOpenedAndRemoved() {

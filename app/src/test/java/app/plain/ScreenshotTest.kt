@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Density
 import app.plain.core.AppDay
+import app.plain.core.AppEntry
 import app.plain.core.Day
 import app.plain.core.Folder
 import app.plain.core.Hours
@@ -69,6 +70,10 @@ class ScreenshotTest {
     @Test fun folder() { withFolder(); start(); tap("Travel"); shot("folder") }
     @Test fun homeAppsWithFolder() { withFolder(); start(); settings(); tap("Apps on home"); shot("home-apps") }
     @Test fun firstApps() { host.update { Prefs() }; start(); tap("Choose your apps"); tap("Calendar"); tap("Clock"); shot("first-apps") }
+    @Test fun firstLevel() {
+        host.withYouTube(); host.entries += AppEntry("com.instagram.android", "Main", 0, "Instagram"); host.update { Prefs() }
+        start(); tap("Choose your apps"); tap("Calendar"); tap("Done"); shot("first-level")
+    }
     private fun browse() {
         start()
         compose.onRoot().performTouchInput { swipe(Offset(width * .85f, height * .5f), Offset(width * .15f, height * .5f), 120) }
@@ -175,6 +180,11 @@ class ScreenshotTest {
     @Test fun blockNow() {
         start(); hold("Spotify"); tap("Block for…"); shot("block")
         tap("Custom"); shot("block-custom"); tap("Block for 8 h"); hold("Spotify"); tap("Block for…"); shot("block-over")
+    }
+    @Test fun blockAll() {
+        host.withYouTube(); open("Distracting apps"); tap("Medium")
+        compose.onNodeWithText("Block all for…").performScrollTo(); tap("Block all for…"); shot("block-all")
+        tap("Block for 1 h"); tap("Block all for…"); shot("block-all-over")
     }
     @Test fun blockedNow() {
         hours()

@@ -5,6 +5,8 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Intent
 import android.content.res.Resources
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
@@ -26,6 +28,7 @@ import app.plain.core.Browser
 import app.plain.core.Site
 import app.plain.data.LauncherModel
 import app.plain.service.SiteService
+import app.plain.service.isCallScreen
 import app.plain.service.leaveInside
 import app.plain.service.leavingInside
 import app.plain.core.Quiet
@@ -68,7 +71,10 @@ class ServiceTest {
             .apply { isAccessible = true }.invoke(controller.get())
     }
 
-    @After fun tearDown() { controller.destroy() }
+    @After fun tearDown() {
+        controller.destroy()
+        audio.mode = AudioManager.MODE_NORMAL
+    }
 
     private fun window(pkg: String, cls: String = "$pkg.Main") {
         val event = AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
@@ -151,6 +157,57 @@ class ServiceTest {
         window("com.bank")
         pass(10)
         assertNull(shown())
+    }
+
+    private val audio get() = app.getSystemService(AudioManager::class.java)
+    private fun ring(on: Boolean) = shadowOf(audio).setActivePlaybackConfigurationsFor(
+        if (on) listOf(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()) else emptyList(), true,
+    ).also { ShadowLooper.idleMainLooper() }
+    private fun call(mode: Int) { audio.mode = mode; ShadowLooper.idleMainLooper() }
+
+    @Test fun aCallInABlockedAppGetsThroughAndTheBlockHoldsAfterIt() {
+        app.model.changeRules { it.withBlock(setOf(insta), System.currentTimeMillis() + 3_600_000) }
+        ring(true)
+        window(insta)
+        assertNull("ringing", shown())
+        call(AudioManager.MODE_IN_COMMUNICATION)
+        ring(false)
+        pass(20)
+        assertNull("answered", shown())
+        assertNull("back to it from home", app.model.promptBefore(insta))
+        assertEquals("still counted", 20, app.model.usage.of(insta).minutes)
+        call(AudioManager.MODE_NORMAL)
+        assertEquals("closed", shown()?.getStringExtra("kind"))
+    }
+
+    @Test fun aCallThatIsNoticedLateTakesTheQuestionAway() {
+        window(insta)
+        val question = Robolectric.buildActivity(PauseActivity::class.java, shown()).setup()
+        assertFalse(question.get().isFinishing)
+        call(AudioManager.MODE_IN_COMMUNICATION)
+        assertTrue(question.get().isFinishing)
+        assertFalse(PauseActivity.visible)
+        assertNull(shown())
+        assertEquals("no answer was given", 0, app.model.usage.of(insta).declined)
+        question.pause().stop().destroy()
+        call(AudioManager.MODE_NORMAL)
+        assertPrompt(timeUp = false)
+    }
+
+    @Test fun aSilentPhoneShowsTheCallToo() {
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(insta, "$insta.voip.VoipActivityV2"))
+        window(insta, "$insta.voip.VoipActivityV2")
+        assertNull(shown())
+        window(insta)
+        assertPrompt(timeUp = false)
+    }
+
+    @Test fun anOrdinaryPhoneCallOrMusicOpensNothing() {
+        call(AudioManager.MODE_IN_CALL)
+        window(insta)
+        assertPrompt(timeUp = false)
+        for (cls in listOf("a.VoipActivity", "a.b.RtcCallActivity", "a.InCallActivity", "a.VoIPActivity", "a.CallingScreen")) assertTrue(cls, isCallScreen(cls))
+        for (cls in listOf("a.CallbackActivity", "a.call.MainActivity", "a.RecallActivity", "a.MainActivity")) assertFalse(cls, isCallScreen(cls))
     }
 
     @Test fun keyboardsAndDialogsAreNotApps() {
