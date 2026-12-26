@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,17 +29,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -360,8 +363,10 @@ fun LauncherRoot(
         if (added.isNotEmpty()) needAccess()
     }
 
-    val slowable = remember(catalog) { catalog.packages.map { it.entry.place }.toSet() - host.exempt }
-    val off = listOfNotNull(
+    // Only settings need these two, so home does not work them out.
+    val slowable by remember(catalog) { lazy { catalog.packages.map { it.entry.place }.toSet() - host.exempt } }
+    @Composable
+    fun off() = listOfNotNull(
         if (!shortsEnabled && catalog.feeds.any { it.entry.pkg in prefs.chosen.limited }) Notice(stringResource(R.string.shorts_off), ::needShorts) else null,
         if (!sitesEnabled && catalog.sites(prefs.chosen.limited).isNotEmpty()) Notice(stringResource(R.string.sites_off), ::needSites) else null,
     )
@@ -437,8 +442,8 @@ fun LauncherRoot(
     PlainTheme(prefs) {
         // TalkBack must not wander into what is underneath an open page or menu.
         val asking = layers.lastOrNull() as? Layer.Ask
-        val soft by animateDpAsState(if (asking == null) 0.dp else SOFT, tween(260), label = "soft")
-        val focus = if (soft > 0.dp) Modifier.blur(soft) else Modifier
+        val soft = animateDpAsState(if (asking == null) 0.dp else SOFT, tween(260), label = "soft")
+        val focus = Modifier.softened(soft)
         val underneath = if (layers.isEmpty()) Modifier else Modifier.clearAndSetSemantics { }
         Box(Modifier.fillMaxSize().background(Ink.back)) {
             // Minutes left only need to be right to the minute, so the clock's own tick is enough.
@@ -520,10 +525,10 @@ fun LauncherRoot(
                             onFolder = { layers.add(Layer.FolderApps(it.id)) }, onNewFolder = { layers.add(Layer.FolderName(null)) }, ::back,
                         )
                         SettingsTarget.Limits -> LimitsPage(
-                            prefs, catalog, host.exempt, off, { layers.add(Layer.LimitsOf(it)) }, { layers.add(Layer.AddSite(SiteUse.Limit)) }, keepStrict, ::back,
+                            prefs, catalog, host.exempt, off(), { layers.add(Layer.LimitsOf(it)) }, { layers.add(Layer.AddSite(SiteUse.Limit)) }, keepStrict, ::back,
                         )
                         SettingsTarget.Hours -> HoursPage(
-                            prefs, off,
+                            prefs, off(),
                             blocked = remember(prefs.blockedUntil, catalog, info.time) {
                                 val now = host.now()
                                 prefs.blockedUntil.filterValues { it > now }.toList().sortedBy { it.second }.map { (place, end) ->
@@ -544,7 +549,7 @@ fun LauncherRoot(
                         )
                         SettingsTarget.More -> MoreSettingsPage(prefs, accessEnabled, host::update, ::go, ::back)
                         SettingsTarget.Slow -> SlowPage(
-                            prefs, catalog, slowable, off,
+                            prefs, catalog, slowable, off(),
                             onOff = ::stopSlowing, onLevel = ::slowTo,
                             // Like any level it is on once it is tapped. What still needs an answer goes over the page with the numbers.
                             onTune = { go(SettingsTarget.Tune); if (prefs.chosen.timed.isEmpty()) slowTo(null) }, onApp = ::toggleSlow,
@@ -832,6 +837,17 @@ private fun Menu(
             else if (!app.entry.system) add(choice(R.string.uninstall) { host.uninstall(app.entry) })
         },
     )
+}
+
+/** Out of focus by [radius]. That is only read while drawing, so a moving one does not build everything behind it again each frame. */
+@Composable
+private fun Modifier.softened(radius: State<Dp>): Modifier {
+    val any by remember(radius) { derivedStateOf { radius.value > 0.dp } }
+    return if (!any) this else graphicsLayer {
+        val r = radius.value.toPx()
+        renderEffect = if (r > 0f) BlurEffect(r, r, TileMode.Clamp) else null
+        clip = true
+    }
 }
 
 /**

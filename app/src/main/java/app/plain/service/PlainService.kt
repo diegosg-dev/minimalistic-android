@@ -78,7 +78,8 @@ class PlainService : AccessibilityService() {
         front = if (isWebApp(pkg, cls)) model.webAppInFront() ?: pkg else pkg
         callScreen = isCallScreen(cls)
         val back = pkg != browser
-        val fromApp = browser != null && !isHome(browser)
+        // Asks Android, so only when another app has come to the front.
+        val fromApp = back && browser != null && !isHome(browser)
         browser = pkg
         model.cameToFront(pkg)
         // The website that was left open in a tab is not what is on the screen now, or perhaps not any more.
@@ -164,7 +165,7 @@ class PlainService : AccessibilityService() {
         if (PauseActivity.visible || leavingInside) return covered()
 
         val now = SystemClock.elapsedRealtime()
-        model.settleUsage()
+        model.countUsage()
         // A call always gets through. Its end brings us back here.
         if (callScreen || calls.now()) {
             inFront()

@@ -162,7 +162,7 @@ class MainActivity : ComponentActivity(), LauncherHost {
     override fun startSession(pkg: String, seconds: Int, extra: Boolean) = model.startSession(pkg, seconds, extra)
     override fun declined(pkg: String) = model.declined(pkg)
     override fun review() = model.review()
-    override fun sundayLook() = if (LocalDate.now().dayOfWeek == DayOfWeek.SUNDAY) model.review().week else null
+    override fun sundayLook() = if (LocalDate.now().dayOfWeek == DayOfWeek.SUNDAY) model.weekBack() else null
     override fun clearUsage() = model.clearUsage()
     override fun shortcuts(app: AppEntry) = model.shortcutsOf(app)
     override fun unpin(app: AppEntry) = model.unpin(app)

@@ -78,13 +78,10 @@ class Catalog(
     }
 }
 
-fun buildCatalog(
-    entries: List<AppEntry>,
-    prefs: Prefs,
-    collator: Collator = defaultCollator(),
-): Catalog {
-    val all = entries
-        .map { AppItem(it, prefs.renamed[it.id] ?: it.label) }
+/** Every app under the name the user sees, in order. By far the most work in a [Catalog], and only names change it. */
+fun namedApps(entries: List<AppEntry>, renamed: Map<String, String>, collator: Collator = defaultCollator()): List<AppItem> =
+    entries
+        .map { AppItem(it, renamed[it.id] ?: it.label) }
         .map { it to collator.getCollationKey(it.name) }
         // Keep names starting with symbols or digits after the alphabet.
         .sortedWith(
@@ -94,6 +91,9 @@ fun buildCatalog(
                 .thenBy { it.first.id },
         )
         .map { it.first }
+
+/** [all] can be handed in again as long as neither the apps nor their names have changed. */
+fun buildCatalog(entries: List<AppEntry>, prefs: Prefs, all: List<AppItem> = namedApps(entries, prefs.renamed)): Catalog {
     val byId = all.associateBy { it.id }
     val (hidden, visible) = all.partition { it.id in prefs.hidden }
     val folders = prefs.folders.map { AppItem(it.entry, it.name, it.apps.mapNotNull(byId::get)) }
@@ -130,6 +130,8 @@ private val marks = Regex("\\p{Mn}+")
 
 /** Lower-case without accents, so "camara" finds "Cámara". */
 fun normalize(text: String): String =
-    marks.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "").lowercase()
+    // Most names have no accents to take off, and looking for them is slow.
+    if (text.all { it.code < 128 }) text.lowercase()
+    else marks.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "").lowercase()
 
 fun defaultCollator(): Collator = Collator.getInstance().apply { strength = Collator.PRIMARY }

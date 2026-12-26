@@ -1,6 +1,9 @@
 package app.plain
 
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionTracer
+import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
@@ -488,6 +491,48 @@ class LauncherUiTest {
         }
         compose.onNodeWithText("Booking").performClick()
         assertEquals(listOf("launch Booking"), host.log)
+    }
+
+    /** How often [name] is built while [block] runs. */
+    @OptIn(InternalComposeTracingApi::class)
+    private fun builds(name: String, block: () -> Unit): Int {
+        var count = 0
+        var on = true
+        Composer.setTracer(object : CompositionTracer {
+            override fun isTraceInProgress() = on
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) { if (info.startsWith("app.plain.ui.$name ")) count++ }
+            override fun traceEventEnd() = Unit
+        })
+        try { block() } finally { on = false }
+        return count
+    }
+
+    /** The blur moves for a quarter of a second. Building home again for each of its frames made the card stutter. */
+    @Test fun aQuestionDoesNotBuildHomeAgainForEveryFrame() {
+        host.update { it.copy(timed = setOf("p.spotify")) }
+        start()
+        val builds = builds("HomePane") {
+            compose.onNodeWithText("Spotify").performClick()
+            compose.waitForIdle()
+        }
+        compose.onNodeWithText("Not now").assertIsDisplayed()
+        assertTrue("built $builds times", builds in 1..4)
+    }
+
+    @Test fun theListLeavesAsItIsAndComesBackEmpty() {
+        start()
+        openList()
+        search.performTextInput("cal")
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        back()
+        compose.mainClock.advanceTimeBy(48)
+        compose.onNodeWithText("Booking").assertDoesNotExist()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        openList()
+        compose.onNodeWithText("AliExpress").assertIsDisplayed()
+        compose.onNodeWithText("Booking").assertIsDisplayed()
     }
 
     private fun androidx.compose.ui.test.SemanticsNodeInteraction.assertDoesNotExistOrHidden() = assertIsNotDisplayed()

@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +74,7 @@ import app.plain.core.AppItem
 import app.plain.core.Catalog
 import app.plain.core.normalize
 import app.plain.core.search
+import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -93,12 +95,19 @@ fun DrawerPane(
     val results = remember(catalog, query) { search(catalog.apps, query) }
     val searching = query.isNotBlank()
     val resources = LocalResources.current
+    /** What each page can be found by: any of its words, or its whole name. Read once, not for every letter. */
+    val pageWords by remember(resources) {
+        lazy {
+            SystemPage.entries.map { page ->
+                val label = normalize(resources.getString(page.label))
+                page to label.split(' ') + normalize(resources.getString(page.words)).split(' ') + label
+            }
+        }
+    }
     val pages = remember(resources, query) {
         val wanted = normalize(query.trim())
-        if (wanted.length < 3) emptyList() else SystemPage.entries.filter { page ->
-            normalize("${resources.getString(page.label)} ${resources.getString(page.words)}").split(' ').any { it.startsWith(wanted) } ||
-                normalize(resources.getString(page.label)).startsWith(wanted)
-        }.take(4)
+        if (wanted.length < 3) emptyList()
+        else pageWords.filter { (_, words) -> words.any { it.startsWith(wanted) } }.map { it.first }.take(4)
     }
     val list = rememberLazyListState()
     val focus = remember { FocusRequester() }
@@ -112,15 +121,19 @@ fun DrawerPane(
 
     val typing = panes.open && !covered
 
+    // Start from the top for a new search.
+    LaunchedEffect(query) { list.scrollToItem(0) }
     LaunchedEffect(panes.open) {
-        if (panes.open) {
-            if (panes.keyboard) {
-                // The pane must be on screen before it can take focus.
-                withFrameNanos { }
-                focus.requestFocus()
-                keyboard?.show()
-            }
-        } else field.clearText()
+        // The list leaves as it is. Filling it again on the way out would cost the movement its frames.
+        if (!panes.open) snapshotFlow { panes.progress }.first { it == 0f }
+        field.clearText()
+        list.scrollToItem(0)
+        if (panes.open && panes.keyboard) {
+            // The pane must be on screen before it can take focus.
+            withFrameNanos { }
+            focus.requestFocus()
+            keyboard?.show()
+        }
     }
     // Whenever something else has the screen, the keyboard goes.
     LaunchedEffect(typing) {
@@ -129,8 +142,6 @@ fun DrawerPane(
             keyboard?.hide()
         }
     }
-    // Start from the top for a new search, and again next time the list opens.
-    LaunchedEffect(query, panes.open) { list.scrollToItem(0) }
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) keyboard?.hide() }
     }

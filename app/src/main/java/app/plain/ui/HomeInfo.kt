@@ -41,8 +41,9 @@ fun rememberHomeInfo(): HomeInfo {
     LifecycleStartEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                val battery = if (intent.action == Intent.ACTION_BATTERY_CHANGED) intent.batteryPercent() else null
-                info = readInfo(context, null, battery ?: info.battery)
+                // Comes every few seconds, mostly for a new temperature, and says nothing about the time.
+                info = if (intent.action == Intent.ACTION_BATTERY_CHANGED) info.copy(battery = intent.batteryPercent() ?: info.battery)
+                else readInfo(context, null, info.battery)
             }
         }
         val filter = IntentFilter().apply {

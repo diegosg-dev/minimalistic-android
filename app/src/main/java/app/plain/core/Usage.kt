@@ -25,13 +25,18 @@ data class Day(val date: String = "", val apps: Map<String, AppDay> = emptyMap()
 
 /**
  * Counts time in front and openings, on the phone only. Never reads a clock: `now` is elapsed
- * realtime, `date` is the local ISO date. Main thread only.
+ * realtime, `date` is the local ISO date. Main thread only, but [stored] days may be read on another.
  */
-class UsageLog(today: Day = Day(), past: List<Day> = emptyList()) {
+class UsageLog(today: Day = Day(), private val stored: Lazy<List<Day>> = lazyOf(emptyList())) {
+    constructor(today: Day, past: List<Day>) : this(today, lazyOf(past))
+
     var today: Day = today
         private set
-    var past: List<Day> = past
-        private set
+    /** Set once it is no longer what was [stored]. */
+    private var changed: List<Day>? = null
+    var past: List<Day>
+        get() = changed ?: stored.value
+        private set(value) { changed = value }
 
     private var front: String? = null
     private var last: String? = null

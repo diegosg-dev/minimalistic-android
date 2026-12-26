@@ -34,9 +34,12 @@ import app.plain.core.SessionTracker
 import app.plain.core.Site
 import app.plain.core.Spent
 import app.plain.core.UsageLog
+import app.plain.core.WeekBack
 import app.plain.core.buildCatalog
+import app.plain.core.namedApps
 import app.plain.core.ownerOf
 import app.plain.core.review
+import app.plain.core.weekBack
 import app.plain.service.inCall
 import java.io.File
 import java.time.LocalDate
@@ -86,6 +89,8 @@ class LauncherModel(
     private val _prefs = MutableStateFlow((prefsFile.read()?.checked() ?: Prefs()).settled(wallNow()))
     val prefs: StateFlow<Prefs> = _prefs.asStateFlow()
 
+    /** Kept between changes to home, which leave the names and their order alone. */
+    private var named = namedApps(entries, _prefs.value.renamed)
     private val _catalog = MutableStateFlow(build())
     val catalog: StateFlow<Catalog> = _catalog.asStateFlow()
 
@@ -105,7 +110,11 @@ class LauncherModel(
             heldFile.save(value)
         }
 
-    val usage = UsageLog(todayFile.read() ?: Day(), pastFile.read().orEmpty())
+    /** By far the largest file, and home does without it: read on the side, or when something asks for it sooner. */
+    private val storedPast = lazy { pastFile.read().orEmpty() }
+    val usage = UsageLog(todayFile.read() ?: Day(), storedPast)
+    /** Whether a day has ended since [saveUsage]. */
+    private var dayEnded = false
     private val _usageDay = MutableStateFlow(usage.today)
     val usageDay: StateFlow<Day> = _usageDay.asStateFlow()
 
@@ -123,6 +132,10 @@ class LauncherModel(
     private var listedAt = 0L
     private var listedFor: Any? = null
 
+    init {
+        scope.launch(io) { storedPast.value }
+    }
+
     fun start() {
         launcherApps.registerCallback(
             object : LauncherApps.Callback() {
@@ -136,7 +149,7 @@ class LauncherModel(
         )
         scope.launch {
             for (request in refreshes) {
-                val source = appSource()
+                val source = withContext(Dispatchers.Default) { appSource() }
                 // Another phone app may have been chosen since.
                 foundExempt = withContext(Dispatchers.Default) { findExempt() }
                 val fresh = withContext(Dispatchers.Default) { queryApps() } ?: continue
@@ -145,7 +158,7 @@ class LauncherModel(
                 if (fresh == entries) continue
                 entries = fresh
                 appsFile.save(fresh)
-                _catalog.value = build()
+                rename()
                 // Limits from before the site was known.
                 for (app in fresh) if (app.site != null) update { it.moved(app.pkg, app.place) }
             }
@@ -163,17 +176,25 @@ class LauncherModel(
      * is only worth it if there is a new profile, shortcuts became visible, or it has been a while.
      */
     fun refreshIfStale() {
-        if (listedFor == null || listedFor != appSource() || SystemClock.elapsedRealtime() - listedAt > STALE_MS) refresh()
+        if (listedFor == null || SystemClock.elapsedRealtime() - listedAt > STALE_MS) return refresh()
+        // Both questions go to another process, and home should not wait for the answers.
+        scope.launch { if (listedFor != withContext(Dispatchers.Default) { appSource() }) refresh() }
     }
 
     private fun appSource(): Any = runCatching { launcherApps.hasShortcutHostPermission() to launcherApps.profiles }.getOrDefault(Unit)
 
     fun rebuildForLocale() {
-        _catalog.value = build()
+        rename()
         refresh()
     }
 
-    private fun build() = buildCatalog(entries, _prefs.value)
+    private fun build() = buildCatalog(entries, _prefs.value, named)
+
+    /** After anything that changes the names or their order. */
+    private fun rename() {
+        named = namedApps(entries, _prefs.value.renamed)
+        _catalog.value = build()
+    }
 
     fun update(transform: (Prefs) -> Prefs) {
         val old = _prefs.value
@@ -181,9 +202,8 @@ class LauncherModel(
         if (new == old) return
         _prefs.value = new
         prefsFile.save(new)
-        if (new.favourites != old.favourites || new.folders != old.folders || new.renamed != old.renamed || new.hidden != old.hidden) {
-            _catalog.value = build()
-        }
+        if (new.renamed != old.renamed) rename()
+        else if (new.favourites != old.favourites || new.folders != old.folders || new.hidden != old.hidden) _catalog.value = build()
         if (new.rules != old.rules) {
             // Time that was given before does not hold against a new block.
             val shut = new.blockedUntil.filter { (place, until) -> until > (old.blockedUntil[place] ?: 0) }.keys
@@ -252,10 +272,18 @@ class LauncherModel(
 
     fun settleUsage() = saveUsage(usage.settle(SystemClock.elapsedRealtime(), today(), sinceMidnight()))
 
+    /** Counts up to now for a decision, without a write to disk. Whoever asks calls [onFront] right after, which saves it. */
+    fun countUsage() {
+        if (usage.settle(SystemClock.elapsedRealtime(), today(), sinceMidnight())) dayEnded = true
+    }
+
     private fun saveUsage(rolled: Boolean) {
+        if (rolled || dayEnded) pastFile.save(usage.past)
+        dayEnded = false
+        // Nothing was counted, such as when an app is opened from home.
+        if (_usageDay.value == usage.today) return
         _usageDay.value = usage.today
         todayFile.save(usage.today)
-        if (rolled) pastFile.save(usage.past)
     }
 
     fun declined(pkg: String) {
@@ -272,6 +300,11 @@ class LauncherModel(
     fun review(): Review {
         settleUsage()
         return review(usage.today, usage.past)
+    }
+
+    fun weekBack(): WeekBack? {
+        settleUsage()
+        return weekBack(usage.today, usage.past)
     }
 
     private fun today() = LocalDate.now().toString()
