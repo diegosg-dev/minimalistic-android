@@ -151,6 +151,83 @@ class ServiceTest {
         }
     }
 
+    /** A player of [pkg] that goes on in a small window. Gives what it was last told to do. */
+    private fun floating(pkg: String, test: (play: () -> Unit, last: () -> Long) -> Unit) {
+        val listener = Robolectric.buildService(QuietService::class.java).create()
+        val video = MediaSession(app, "video")
+        try {
+            shadowOf(video.controller).setPackageName(pkg)
+            shadowOf(listener.get().getSystemService(MediaSessionManager::class.java)).addController(video.controller)
+            listener.get().onListenerConnected()
+            val playing = PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
+            test({
+                video.controller.transportControls.play()
+                shadowOf(video.controller).setPlaybackState(playing)
+                shadowOf(video.controller).executeOnPlaybackStateChanged(playing)
+                ShadowLooper.idleMainLooper()
+            }, { shadowOf(video.controller.transportControls).lastPerformedAction })
+        } finally {
+            listener.get().onListenerDisconnected()
+            listener.destroy()
+            video.release()
+        }
+    }
+
+    @Test fun aFloatingVideoOfAWebsiteStopsWithItsTime() = withSites {
+        app.model.changeRules { it.toggledTimed(x) }
+        floating(chrome) { play, last ->
+            app.model.startSession(x, 300)
+            window(chrome); SiteService.show(chrome, x)
+            play()
+            window(app.packageName, MainActivity::class.java.name)
+            pass(4)
+            assertEquals(PlaybackState.ACTION_PLAY, last())
+            pass(1)
+            assertEquals(PlaybackState.ACTION_PAUSE, last())
+            play()
+            assertEquals("started again", PlaybackState.ACTION_PAUSE, last())
+            // Anything else in the same browser has nothing to do with it.
+            window(chrome); SiteService.show(chrome, null)
+            play()
+            assertEquals(PlaybackState.ACTION_PLAY, last())
+        }
+    }
+
+    @Test fun aFloatingVideoOfShortVideosStopsAndAnOrdinaryOneDoesNot() {
+        val feed = Feed.YouTube
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(feed.pkg, "${feed.pkg}.Main"))
+        app.model.changeRules { it.toggledTimed(feed.key) }
+        floating(feed.pkg) { play, last ->
+            app.model.startSession(feed.key, 300)
+            window(feed.pkg); ShortsService.show(feed)
+            play()
+            ShortsService.show(null)
+            window("com.bank")
+            pass(6)
+            assertEquals("an ordinary video", PlaybackState.ACTION_PLAY, last())
+            app.model.startSession(feed.key, 300)
+            window(feed.pkg); ShortsService.show(feed)
+            window("com.bank")
+            pass(6)
+            assertEquals(PlaybackState.ACTION_PAUSE, last())
+        }
+    }
+
+    @Test fun aBlockStopsAVideoThatIsAlreadyFloating() = floating(insta) { play, last ->
+        app.model.startSession(insta, 3600)
+        window(insta)
+        play()
+        window("com.bank")
+        assertEquals(PlaybackState.ACTION_PLAY, last())
+        app.model.changeRules { it.withBlock(setOf(insta), System.currentTimeMillis() + 3_600_000) }
+        assertEquals(PlaybackState.ACTION_PAUSE, last())
+    }
+
+    @Test fun theQuestionDoesNotMakeTheVideoFloat() {
+        window(insta)
+        assertTrue(shown()!!.flags and Intent.FLAG_ACTIVITY_NO_USER_ACTION != 0)
+    }
+
     @Test fun staysOutOfTheWayAfterLeaving() {
         app.model.startSession(insta, 300)
         window(insta)
@@ -529,12 +606,14 @@ class ServiceTest {
         app.model.startSession(insta, 300)
         window(insta)
         pass(5)
-        assertNull("no card", shown())
-        assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_HOME), done)
+        val home = shown()
+        assertEquals("no card", setOf(Intent.CATEGORY_HOME), home?.categories)
+        assertTrue("or the video would float", home!!.flags and Intent.FLAG_ACTIVITY_NO_USER_ACTION != 0)
+        assertTrue("the home button counts as leaving", done.isEmpty())
         window("com.bank")
         window(insta)
         assertPrompt(timeUp = true)
-        assertEquals("opened again on purpose", 1, done.size)
+        assertNull("opened again on purpose", shown())
     }
 
     @Test fun aBlockEndsTheTimeThatWasGiven() {

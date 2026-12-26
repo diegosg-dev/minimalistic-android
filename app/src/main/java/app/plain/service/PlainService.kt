@@ -45,6 +45,8 @@ class PlainService : AccessibilityService() {
     private var front: String? = null
     /** The package that really has the screen: a website that was installed as an app is drawn by its browser. */
     private var browser: String? = null
+    /** What each app was last showing, by package: a video that goes on in a small window belongs to that. */
+    private val showed = HashMap<String, String>()
 
     override fun onServiceConnected() {
         current = this
@@ -100,6 +102,7 @@ class PlainService : AccessibilityService() {
         val place = model.placeOf(pkg)
         val site = SiteService.keyFor(pkg)
         val key = if (place != pkg) place else site ?: inside
+        showed[browser ?: pkg] = key
         // A website in a tab is still in the browser, whose own limits go on.
         model.sessions.onForeground(key, SystemClock.elapsedRealtime(), if (key == site) pkg else ownerOf(key))
         evaluate()
@@ -132,17 +135,14 @@ class PlainService : AccessibilityService() {
     // separate from the foreground check, which is cancelled on every window change.
     private val playback = Handler(Looper.getMainLooper())
 
+    /** Stops what may no longer play, and looks again when the next session ends or closed hours begin. */
     private fun schedulePlaybackStops() {
         playback.removeCallbacksAndMessages(null)
+        QuietService.stopPlayback()
         val now = SystemClock.elapsedRealtime()
-        for ((key, end) in model.sessions.snapshot) {
-            if (end <= now || key != ownerOf(key) || Site.of(key) != null || key !in model.prefs.value.rules.limited) continue
-            playback.postDelayed({
-                // A feed shares its player with ordinary videos. Never pause another video
-                // just because a previously visited feed ran out of time.
-                if (model.sessions.foreground != key) QuietService.pausePlayback(key)
-            }, end - now)
-        }
+        val limits = model.limits()
+        val next = limits.rules.limited.flatMap { listOfNotNull(model.sessions.remaining(it, now), limits.closesIn(it)) }.minOrNull() ?: return
+        playback.postDelayed(::schedulePlaybackStops, next + 20)
     }
 
     private fun evaluate() = evaluate(ended = false)
@@ -204,7 +204,7 @@ class PlainService : AccessibilityService() {
     /** Opening it again shows the card with everything it offers. */
     private fun close(key: String) {
         notice.show(getString(R.string.closed_itself, model.catalog.value.nameFor(key)))
-        if (!leaveInside(key)) performGlobalAction(GLOBAL_ACTION_HOME)
+        if (!leaveInside(key)) goHome()
     }
 
     override fun onInterrupt() = Unit
@@ -253,6 +253,9 @@ class PlainService : AccessibilityService() {
         private const val WARN_FROM_MS = 100_000L
 
         val isRunning: Boolean get() = current != null
+
+        /** Whether a player of [pkg] is out of time: the app itself, or the website or short videos it was last showing. */
+        fun isOver(pkg: String): Boolean = current?.run { model.isOver(pkg) || showed[pkg]?.let(model::isOver) == true } ?: false
 
         /** Android 8 has no way for an app to lock the screen without asking for the PIN afterwards. */
         val canLock: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P

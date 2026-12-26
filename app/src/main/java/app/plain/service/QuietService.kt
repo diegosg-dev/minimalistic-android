@@ -76,7 +76,7 @@ class QuietService : NotificationListenerService() {
 
     private fun stopIfOver(player: MediaController, state: PlaybackState?) {
         // Without the other service nobody could be asked for more time.
-        if (state?.state == PlaybackState.STATE_PLAYING && PlainService.isRunning && model.isOver(player.packageName)) {
+        if (state?.state == PlaybackState.STATE_PLAYING && PlainService.isOver(player.packageName)) {
             player.transportControls.pause()
         }
     }
@@ -273,6 +273,14 @@ class QuietService : NotificationListenerService() {
         private var current: QuietService? = null
 
         val isConnected: Boolean get() = current != null
+
+        /** Every player that is out of time, including one that is only loading. */
+        fun stopPlayback() {
+            current?.players?.keys?.filter { it.playbackState?.state !in idle && PlainService.isOver(it.packageName) }
+                ?.forEach { it.transportControls.pause() }
+        }
+
+        private val idle = setOf(PlaybackState.STATE_NONE, PlaybackState.STATE_STOPPED, PlaybackState.STATE_PAUSED, PlaybackState.STATE_ERROR)
 
         /** Only address the expired app. A global media key could pause an unrelated player. */
         fun pausePlayback(pkg: String) {

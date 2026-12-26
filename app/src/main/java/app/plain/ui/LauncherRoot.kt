@@ -549,14 +549,14 @@ fun LauncherRoot(
                         )
                         SettingsTarget.More -> MoreSettingsPage(prefs, accessEnabled, host::update, ::go, ::back)
                         SettingsTarget.Slow -> SlowPage(
-                            prefs, catalog, slowable, off(),
+                            prefs, catalog, slowable, off(), quietAllowed, onQuiet = { withQuiet { } },
                             onOff = ::stopSlowing, onLevel = ::slowTo,
                             // Like any level it is on once it is tapped. What still needs an answer goes over the page with the numbers.
                             onTune = { go(SettingsTarget.Tune); if (prefs.chosen.timed.isEmpty()) slowTo(null) }, onApp = ::toggleSlow,
                             onAdd = { go(SettingsTarget.SlowApps) }, onSite = { layers.add(Layer.AddSite(SiteUse.Slow)) },
                             onOpen = { layers.add(Layer.LimitsOf(it)) }, onBlockAll = { layers.add(Layer.Block(null, it)) }, now = host::now, keepStrict, ::back,
                         )
-                        SettingsTarget.Tune -> TunePage(prefs, quietAllowed, changeLimits, ::custom, onLine = { on -> host.update { it.copy(timeLine = on) } }, onQuiet = { withQuiet { } }, onPip = host::openPip, keepStrict, ::back)
+                        SettingsTarget.Tune -> TunePage(prefs, changeLimits, ::custom, onLine = { on -> host.update { it.copy(timeLine = on) } }, onPip = host::openPip, keepStrict, ::back)
                         SettingsTarget.SlowApps -> {
                             val first = remember { prefs.slowed(slowable) }
                             val sites = catalog.sites(prefs.slowed(slowable) + first)

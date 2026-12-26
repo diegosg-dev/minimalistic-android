@@ -122,7 +122,7 @@ fun levelName(level: Level?): String = stringResource(
  */
 @Composable
 fun SlowPage(
-    prefs: Prefs, catalog: Catalog, installed: Set<String>, off: List<Notice>,
+    prefs: Prefs, catalog: Catalog, installed: Set<String>, off: List<Notice>, quietAllowed: Boolean, onQuiet: () -> Unit,
     onOff: () -> Unit, onLevel: (Level) -> Unit, onTune: () -> Unit, onApp: (String) -> Unit, onAdd: () -> Unit,
     onSite: () -> Unit, onOpen: (AppItem) -> Unit, onBlockAll: (Set<String>) -> Unit, now: () -> Long, onKeep: () -> Unit, onBack: () -> Unit,
 ) {
@@ -136,6 +136,8 @@ fun SlowPage(
     ScrollPage(stringResource(R.string.slow_down), onBack) {
         WaitingNote(prefs, onKeep)
         OffRows(off)
+        // Without it a video that already floats when its time ends cannot be stopped.
+        if (on && !quietAllowed) NavRow(stringResource(R.string.stop_video), note = stringResource(R.string.stop_video_note), onClick = onQuiet)
         Note(stringResource(R.string.slow_page_note))
         PickRow(stringResource(R.string.off), !on, onClick = onOff)
         Level.entries.forEach { level ->
@@ -188,7 +190,7 @@ fun OffRows(off: List<Notice>) = off.forEach { NavRow(it.text, note = stringReso
 
 /** Every number behind the levels. */
 @Composable
-fun TunePage(prefs: Prefs, quietAllowed: Boolean, change: ChangeRules, onCustom: (Custom) -> Unit, onLine: (Boolean) -> Unit, onQuiet: () -> Unit, onPip: () -> Unit, onKeep: () -> Unit, onBack: () -> Unit) {
+fun TunePage(prefs: Prefs, change: ChangeRules, onCustom: (Custom) -> Unit, onLine: (Boolean) -> Unit, onPip: () -> Unit, onKeep: () -> Unit, onBack: () -> Unit) {
     val rules = prefs.chosen
     fun set(next: Friction.() -> Friction) = change { it.copy(friction = it.friction.next()) }
     ScrollPage(levelName(null), onBack) {
@@ -211,7 +213,6 @@ fun TunePage(prefs: Prefs, quietAllowed: Boolean, change: ChangeRules, onCustom:
             note = if (rules.block) stringResource(R.string.keep_closed_note) else pluralStringResource(R.plurals.extra_note, Rules.EXTRA, Rules.EXTRA),
         ) { block -> change { it.copy(block = block) } }
         if (rules.block) TimeChoices(null, Scale.Minutes, listOf(15, 30, 60), rules.friction.rest, onCustom, stringResource(R.string.keep_closed)) { set { copy(rest = it) } }
-        if (!quietAllowed) ActionRow(stringResource(R.string.stop_video), stringResource(R.string.stop_video_note), onQuiet)
         ActionRow(stringResource(R.string.pip), stringResource(R.string.pip_note), onPip)
 
         Section(stringResource(R.string.section_change))

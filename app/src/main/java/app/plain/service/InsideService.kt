@@ -79,5 +79,15 @@ fun leaveInside(key: String, home: Boolean = true): Boolean = when {
     else -> false
 }
 
+/**
+ * Leads home without it counting as the user leaving. That is what makes Android shrink a video into a
+ * small window that plays on, and the home button, or pressing it for the user, always counts.
+ */
+fun AccessibilityService.goHome() {
+    val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+    if (runCatching { startActivity(home) }.isFailure) performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+}
+
 /** While one of the services is on its way out, nobody is asked about what is still on the screen. */
 val leavingInside: Boolean get() = ShortsService.leaving || SiteService.leaving

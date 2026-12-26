@@ -139,7 +139,8 @@ class PauseActivity : ComponentActivity() {
         fun show(context: Context, prompt: Prompt) {
             context.startActivity(
                 Intent(context, PauseActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    // Not something the user did, or the video underneath would go on in a small window.
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
                     .putExtra(PKG, prompt.pkg)
                     .putExtra(KIND, prompt.kind)
                     .putExtra(UNTIL, (prompt as? Prompt.Closed)?.until ?: (prompt as? Prompt.Blocked)?.until ?: -1)

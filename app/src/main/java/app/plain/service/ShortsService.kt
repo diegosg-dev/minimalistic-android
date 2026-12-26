@@ -41,7 +41,7 @@ class ShortsService : InsideService() {
         handler.postDelayed({
             look()
             if (showing != null) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
+                goHome()
                 showing = null
             }
             leaving = false

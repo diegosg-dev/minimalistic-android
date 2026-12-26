@@ -551,6 +551,14 @@ class ConfigUiTest {
         assertEquals("pip", host.log.last())
     }
 
+    @Test fun whatFloatingVideosNeedIsSaidWhereAppsAreSlowed() {
+        host.withYouTube(); host.quiet = false; openSetting("Distracting apps")
+        compose.onNodeWithText("Stop videos when time is up").assertDoesNotExist()
+        pick("Light")
+        tap("Stop videos when time is up")
+        compose.onNodeWithText("Open notification settings").assertExists()
+    }
+
     private fun hold(text: String) { compose.onNodeWithText(text).performTouchInput { longClick() }; compose.waitForIdle() }
 
     @Test fun anAppIsBlockedForAWhileAndOpenedAgainOnlyAfterAWait() {
