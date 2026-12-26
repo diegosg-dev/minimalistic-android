@@ -45,6 +45,7 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     var access = true
     var default = true
     var shorts = true
+    var sites = true
 
     override fun update(transform: (Prefs) -> Prefs) {
         prefs.value = transform(prefs.value)
@@ -102,6 +103,8 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun showRecents(): Boolean { log += "recents"; return access }
     override fun searchWeb(query: String) { log += "web $query" }
     override fun openGoogle() { log += "google" }
+    var searches = true
+    override fun searchIn(browser: AppEntry): Boolean { if (searches) log += "search in ${browser.label}"; return searches }
     override fun browsers() = setOf(entry("Chrome").pkg)
     override fun lockScreen(): Boolean { log += "lock"; return access }
     override fun isDefaultHome() = default
@@ -109,6 +112,8 @@ class FakeHost(initial: Prefs = Prefs()) : LauncherHost {
     override fun openHomeSettings() { log += "home settings" }
     override fun isAccessEnabled() = access
     override fun isShortsEnabled() = shorts
+    override fun isSitesEnabled() = sites
+    override fun now() = now
     override fun openAccessSettings() { log += "access settings" }
     override fun showOwnInfo() { log += "own info" }
 

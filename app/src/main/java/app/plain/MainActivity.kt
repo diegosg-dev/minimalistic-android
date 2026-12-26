@@ -44,6 +44,8 @@ import app.plain.service.Held
 import app.plain.service.PlainService
 import app.plain.service.QuietService
 import app.plain.service.ShortsService
+import app.plain.service.SiteService
+import app.plain.ui.GOOGLE_APP
 import app.plain.ui.LauncherHost
 import app.plain.ui.LauncherRoot
 import app.plain.ui.SystemPage
@@ -146,6 +148,7 @@ class MainActivity : ComponentActivity(), LauncherHost {
         if (intent.hasCategory(Intent.CATEGORY_HOME)) homePresses++
     }
 
+    override fun now() = System.currentTimeMillis()
     override fun update(transform: (Prefs) -> Prefs) = model.update(transform)
     override fun launch(app: AppEntry) { model.launch(app) }
     override fun showInfo(app: AppEntry) { model.showInfo(app) }
@@ -212,11 +215,16 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun openGoogle() {
         val search = SearchManager.INTENT_ACTION_GLOBAL_SEARCH
+        // Always a new search. Google would otherwise come back with whatever page was left open in it.
+        if (model.open(Intent(search).setPackage(GOOGLE_APP).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK))) return
         // Without the Google app, whatever else searches on this phone, and at the very least a browser.
-        if (model.open(Intent(search).setPackage("com.google.android.googlequicksearchbox"))) return
         if (model.open(Intent(search))) return
         model.open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER))
     }
+
+    /** Chrome and its relatives have a page of its own for this, the one behind their search widget. Others only open. */
+    override fun searchIn(browser: AppEntry) =
+        model.open(Intent(Intent.ACTION_WEB_SEARCH).setClassName(browser.pkg, SiteService.SEARCH_PAGE))
 
     override fun browsers() = model.browsers()
 
@@ -253,6 +261,7 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun openHomeSettings() { model.open(Intent(Settings.ACTION_HOME_SETTINGS)) }
     override fun isAccessEnabled() = PlainService.isEnabled(this)
+    override fun isSitesEnabled() = SiteService.isEnabled(this)
     override fun isShortsEnabled() = ShortsService.isEnabled(this)
     override fun openAccessSettings() { model.open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
 

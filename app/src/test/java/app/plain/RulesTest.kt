@@ -21,6 +21,8 @@ import app.plain.core.msToNext
 import app.plain.core.review
 import app.plain.core.offerAfter
 import app.plain.core.waitFor
+import app.plain.core.Friction
+import app.plain.core.Level
 import app.plain.core.weekBack
 import app.plain.core.strictestWith
 import java.time.LocalDate
@@ -87,7 +89,7 @@ class RulesTest {
         val rules = Rules(timed = setOf("ig"), budgets = mapOf("ig" to 10))
         assertEquals(Prompt.LimitUp("ig"), prompt(rules, used = 10 * minute))
         assertEquals(Prompt.Ask("ig"), prompt(rules, used = 9 * minute))
-        assertEquals("immediate reopening still requires an extension", Prompt.TimeUp("ig"), prompt(rules, session = 500))
+        assertEquals("ran out while nobody was there", Prompt.Ask("ig"), prompt(rules, session = 500))
         assertNull(prompt(rules, 10 * minute, session = 2_000))
         assertNull(prompt(rules, 10 * minute, exempt = setOf("ig")))
         assertNull(prompt(Rules()))
@@ -180,6 +182,46 @@ class RulesTest {
         assertNull("a day that was not counted would look like progress", weekBack(day(0, 1), past - past[9]))
         assertNull(weekBack(Day(), past))
         assertEquals(week, review(day(0, 500), past).week)
+    }
+
+    @Test fun levelsOnlyFillInWhatCanBeSetByHand() {
+        for (level in Level.entries) assertEquals(level, Rules(timed = setOf("ig")).at(level).level)
+        assertEquals("settings from before levels are the gentle one", Level.Light, Rules(timed = setOf("ig")).level)
+        assertNull(Rules(friction = Friction(wait = 11)).level)
+        val r = Rules(timed = setOf("ig", "tt", "yt"), budgets = mapOf("tt" to 5, "yt" to Hours.DAY), ownWait = mapOf("tt" to 45)).at(Level.Strict)
+        assertEquals(listOf(30, 5, null, null), listOf("ig", "tt", "yt", "mail").map(r::budget))
+        assertEquals(listOf(20, 45), listOf("ig", "tt").map { waitFor(Prompt.Ask(it), 3, r) })
+        assertEquals(30, Limits(r).breakMinutes("ig"))
+        val used = Limits(r) { 31 * minute }
+        assertEquals(Prompt.Blocked("ig", null), SessionTracker().opening("ig", 0, used))
+        assertEquals(Prompt.Ask("yt"), SessionTracker().opening("yt", 0, used))
+        assertNull(SessionTracker().opening("mail", 0, used))
+    }
+
+    @Test fun aLowerLevelWaitsADayButAHigherOneDoesNot() {
+        val strict = Prefs(timed = setOf("ig"), slowToLoosen = true).withRules(0) { it.at(Level.Strict) }
+        assertNull("stricter in every number", strict.wanted)
+        assertEquals(Level.Strict, strict.rules.level)
+        val gentle = strict.withRules(5) { it.at(Level.Light) }
+        assertEquals(Level.Strict, gentle.rules.level)
+        assertEquals(Level.Light, gentle.chosen.level)
+        assertEquals(Level.Light, gentle.settled(5 + Prefs.LOOSEN_WAIT_MS).rules.level)
+        assertNull(gentle.withRules(9) { it.at(Level.Strict) }.wanted)
+    }
+
+    @Test fun looseningIsSeenWhereverItHides() {
+        val r = Rules(timed = setOf("ig"), slowToLoosen = true).at(Level.Medium)
+        fun waits(from: Rules = r, change: (Rules) -> Rules) = Prefs().with(from).withRules(0, change).wanted != null
+        assertTrue(waits { it.withBudget("ig", Hours.DAY) })
+        assertTrue(waits { it.withWait("ig", 5) })
+        assertTrue(waits { it.copy(friction = it.friction.copy(longest = null)) })
+        assertTrue(waits(r.withBudget("ig", 15)) { it.withBudget("ig", null) })
+        assertFalse(waits { it.withWait("ig", 30) })
+        assertFalse(waits { it.withBudget("ig", 60) })
+        assertFalse("back to the shared hour is less", waits(r.withBudget("ig", Hours.DAY)) { it.withBudget("ig", null) })
+        assertFalse("the rest only counts once apps stay shut", waits(Rules(slowToLoosen = true).at(Level.Strict).copy(block = false)) { it.copy(block = true, friction = it.friction.copy(rest = 5)) })
+        val off = Rules(slowToLoosen = true).at(Level.Strict).copy(block = false)
+        assertFalse("nothing was slowed yet", waits(off) { it.at(Level.Light).copy(timed = setOf("ig")) })
     }
 
     @Test fun theOfferedTimeShrinksButNeverGrows() {

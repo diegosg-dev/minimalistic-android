@@ -35,17 +35,24 @@ class UsageLog(today: Day = Day(), past: List<Day> = emptyList()) {
 
     private var front: String? = null
     private var last: String? = null
+    private var around: String? = null
     private var since = 0L
 
     /**
      * [pkg] is null when nothing countable is in front. With [paused] the user has not left: the screen
      * went off or Plain is asking something, so coming back is not a new opening. True when a new day began.
+     * [owner] is the app that [pkg] is a part of.
      */
-    fun onFront(pkg: String?, now: Long, date: String, paused: Boolean = false, sinceMidnight: Long = 0): Boolean {
+    fun onFront(
+        pkg: String?, now: Long, date: String, paused: Boolean = false, sinceMidnight: Long = 0, owner: String? = pkg?.let(::ownerOf),
+    ): Boolean {
         val rolled = settle(now, date, sinceMidnight)
-        // Back from the short videos in an app is not a new opening of that app.
-        if (pkg != null && pkg != last && pkg != last?.let(::ownerOf)) edit(pkg) { it.copy(opens = it.opens + 1) }
-        if (!paused) last = pkg
+        // Back from the short videos or a website in an app is not a new opening of that app.
+        if (pkg != null && pkg != last && pkg != around) edit(pkg) { it.copy(opens = it.opens + 1) }
+        if (!paused) {
+            last = pkg
+            around = owner
+        }
         front = pkg
         return rolled
     }

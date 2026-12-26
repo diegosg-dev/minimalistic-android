@@ -19,7 +19,15 @@ data class AppEntry(
     val twin: Boolean = false,
     /** Set for a web page or shortcut that another app placed here; then [cls] is not used to open it. */
     val shortcut: String? = null,
+    /** The website this is, if a browser installed it as an app. */
+    val site: String? = null,
 ) {
+    /** What limits know it by. An installed website shares them with the same site in a browser tab. */
+    val place: String get() = site?.let(Site::key) ?: pkg
+
+    /** An app made by a browser. The browser is what runs once it is open. */
+    val isWebApp: Boolean get() = cls.startsWith("org.chromium.webapk.")
+
     val id: String get() = if (shortcut == null) "$pkg/$cls@$user" else "$pkg/#$shortcut@$user"
 }
 
@@ -59,8 +67,15 @@ class Catalog(
         Feed.entries.filter { forPackage(it.pkg) != null }.map { AppItem(AppEntry(it.key, "", 0, it.title), it.title) }
     }
 
-    /** The name for anything time can be spent in: an app or a [Feed]. */
-    fun nameFor(key: String): String = forPackage(key)?.name ?: Feed.of(key)?.title ?: key
+    /** The name for anything time can be spent in: an app, a [Feed] or a [Site]. */
+    fun nameFor(key: String): String =
+        forPackage(key)?.name ?: Feed.of(key)?.title ?: Site.of(key)?.let { host -> packages.firstOrNull { it.entry.place == key }?.name ?: host } ?: key
+
+    /** The websites among [keys] as rows of their own, except those that are here as apps already. */
+    fun sites(keys: Set<String>): List<AppItem> {
+        val installed = packages.mapTo(HashSet()) { it.entry.place }
+        return keys.mapNotNull { key -> Site.of(key)?.takeIf { key !in installed }?.let { AppItem(AppEntry(key, "", 0, it), it) } }.sortedBy { it.name }
+    }
 }
 
 fun buildCatalog(

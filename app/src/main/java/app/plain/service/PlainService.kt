@@ -14,10 +14,10 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
-import android.widget.Toast
 import app.plain.PauseActivity
 import app.plain.R
 import app.plain.core.Prompt
+import app.plain.core.Site
 import app.plain.core.ownerOf
 import app.plain.model
 
@@ -27,12 +27,15 @@ import app.plain.model
  */
 class PlainService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
-    private val check = Runnable(::evaluate)
-    private val warn = Runnable {
-        Toast.makeText(this, resources.getQuantityString(R.plurals.minutes_left, 1, 1), Toast.LENGTH_SHORT).show()
-    }
+    /** Runs when something ends for the app in front, so what it finds has only just begun. */
+    private val check = Runnable { evaluate(ended = true) }
+    private val line = TimeLine(this)
+    private val notice = Notice(this)
+    private val warn = Runnable { notice.show(resources.getQuantityString(R.plurals.minutes_left, 1, 1)) }
     private var receiver: BroadcastReceiver? = null
     private var front: String? = null
+    /** The package that really has the screen: a website that was installed as an app is drawn by its browser. */
+    private var browser: String? = null
 
     override fun onServiceConnected() {
         current = this
@@ -62,15 +65,36 @@ class PlainService : AccessibilityService() {
         val cls = event.className?.toString() ?: return
         if (cls == PauseActivity::class.java.name) return
         if (!isActivity(pkg, cls, event.isFullScreen)) return
-        front = pkg
+        front = if (isWebApp(pkg, cls)) model.webAppInFront() ?: pkg else pkg
+        val back = pkg != browser
+        val fromApp = browser != null && !isHome(browser)
+        browser = pkg
+        model.cameToFront(pkg)
+        // The website that was left open in a tab is not what is on the screen now, or perhaps not any more.
+        if (cls == SiteService.SEARCH_PAGE) {
+            if (back) SiteService.cameFrom(fromApp)
+            SiteService.show(pkg, null)
+        } else if (back) SiteService.cameBack(pkg, fromApp)
         lookAgain()
     }
 
+    private fun isHome(pkg: String?) = pkg == packageName || pkg == packageManager.resolveActivity(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY,
+    )?.activityInfo?.packageName
+
     private fun lookAgain() {
         val pkg = front ?: return
-        model.sessions.onForeground(ShortsService.keyFor(pkg), SystemClock.elapsedRealtime())
+        val inside = ShortsService.keyFor(pkg)
+        val place = model.placeOf(pkg)
+        val site = SiteService.keyFor(pkg)
+        val key = if (place != pkg) place else site ?: inside
+        // A website in a tab is still in the browser, whose own limits go on.
+        model.sessions.onForeground(key, SystemClock.elapsedRealtime(), if (key == site) pkg else ownerOf(key))
         evaluate()
     }
+
+    /** The window of a browser that shows an installed website, without anything of the browser. */
+    private fun isWebApp(pkg: String, cls: String) = "WebApkActivity" in cls && !model.isWebApp(pkg)
 
     /** Keyboards, dialogs, menus and the notification shade also report window changes; skip those. */
     private fun isActivity(pkg: String, cls: String, fullScreen: Boolean): Boolean {
@@ -100,7 +124,7 @@ class PlainService : AccessibilityService() {
         playback.removeCallbacksAndMessages(null)
         val now = SystemClock.elapsedRealtime()
         for ((key, end) in model.sessions.snapshot) {
-            if (end <= now || key != ownerOf(key) || key !in model.prefs.value.rules.limited) continue
+            if (end <= now || key != ownerOf(key) || Site.of(key) != null || key !in model.prefs.value.rules.limited) continue
             playback.postDelayed({
                 // A feed shares its player with ordinary videos. Never pause another video
                 // just because a previously visited feed ran out of time.
@@ -109,31 +133,59 @@ class PlainService : AccessibilityService() {
         }
     }
 
-    private fun evaluate() {
+    private fun evaluate() = evaluate(ended = false)
+
+    private fun evaluate(ended: Boolean) {
+        if (!goesOn(ended)) line.hide()
+    }
+
+    /** Whether the app in front may simply go on. */
+    private fun goesOn(ended: Boolean): Boolean {
         handler.removeCallbacks(check)
         handler.removeCallbacks(warn)
         // Unlocking brings us back here.
         if (!getSystemService(PowerManager::class.java).isInteractive ||
             getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        ) return model.onFront(null, paused = true)
-        if (PauseActivity.visible || ShortsService.leaving) return model.onFront(null, paused = true)
+        ) {
+            model.sessions.leftAlone()
+            return covered()
+        }
+        if (PauseActivity.visible || leavingInside) return covered()
 
         val now = SystemClock.elapsedRealtime()
         model.settleUsage()
         val prompt = model.sessions.prompt(now, model.limits())
         if (prompt != null) {
-            model.onFront(null, paused = true)
+            covered()
             if (prompt !is Prompt.Ask) {
-                QuietService.pausePlayback(ownerOf(prompt.pkg))
+                QuietService.pausePlayback(if (Site.of(prompt.pkg) != null) browser.orEmpty() else ownerOf(prompt.pkg))
+                if (ended && model.prefs.value.autoClose) {
+                    close(prompt.pkg)
+                    return false
+                }
             }
             PauseActivity.show(this, prompt)
-            return
+            return false
         }
-        model.onFront(model.sessions.foreground)
+        model.onFront(model.sessions.foreground, owner = model.sessions.within ?: model.sessions.foreground)
+        val running = if (model.prefs.value.timeLine) model.sessions.running(now) else null
+        if (running == null) line.hide() else line.show(running.first, running.second)
         model.sessions.nextCheck(now, model.limits())?.let { left ->
             handler.postDelayed(check, left + 20)
             if (left > WARN_FROM_MS) handler.postDelayed(warn, left - 60_000)
         }
+        return true
+    }
+
+    private fun covered(): Boolean {
+        model.onFront(null, paused = true)
+        return false
+    }
+
+    /** Opening it again shows the card with everything it offers. */
+    private fun close(key: String) {
+        notice.show(getString(R.string.closed_itself, model.catalog.value.nameFor(key)))
+        if (!leaveInside(key)) performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
     override fun onInterrupt() = Unit
@@ -156,6 +208,8 @@ class PlainService : AccessibilityService() {
         }
         handler.removeCallbacks(check)
         handler.removeCallbacks(warn)
+        line.hide()
+        notice.hide()
         playback.removeCallbacksAndMessages(null)
         receiver?.let(::unregisterReceiver)
         receiver = null
@@ -164,8 +218,8 @@ class PlainService : AccessibilityService() {
     companion object {
         private var current: PlainService? = null
 
-        /** Short videos inside the app in front began or ended. */
-        fun feedChanged() {
+        /** Short videos or a website inside the app in front began or ended. */
+        fun lookAgain() {
             current?.lookAgain()
         }
 

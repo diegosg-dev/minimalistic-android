@@ -19,6 +19,8 @@ data class Hours(
     val start: Int = 22 * 60,
     val end: Int = 7 * 60,
     val apps: Set<String> = emptySet(),
+    /** What the user calls these hours, if anything. */
+    val name: String = "",
 ) {
     /** When the stretch that contains [at] ends, or null outside these hours. */
     fun endFor(at: LocalDateTime): LocalDateTime? {

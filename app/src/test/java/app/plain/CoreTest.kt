@@ -109,6 +109,33 @@ class CoreTest {
         assertEquals(Prompt.Ask("ig"), t.prompt(9 * minute, timed))
     }
 
+    @Test fun timeThatRanOutElsewhereStartsANewVisitAtOnce() {
+        val t = SessionTracker()
+        t.onForeground("ig", 0); t.start("ig", 0, 5)
+        t.onForeground("home", 2 * minute)
+        val justAfter = 5 * minute + 1_000
+        assertEquals(Prompt.Ask("ig"), t.opening("ig", justAfter, timed))
+        t.onForeground("ig", justAfter)
+        assertEquals(Prompt.Ask("ig"), t.prompt(justAfter, timed))
+        // The same with a dark screen: the app stays in front, but nobody is there.
+        t.start("ig", 6 * minute, 5)
+        assertNull(t.prompt(7 * minute, timed))
+        t.leftAlone()
+        assertEquals(Prompt.Ask("ig"), t.prompt(12 * minute, timed))
+    }
+
+    @Test fun timeThatRanOutInFrontIsNotForgottenByLeavingForAMoment() {
+        val t = SessionTracker()
+        t.onForeground("ig", 0); t.start("ig", 0, 5)
+        assertEquals(Prompt.TimeUp("ig"), t.prompt(5 * minute, timed))
+        t.onForeground("home", 5 * minute + 5_000)
+        assertEquals(Prompt.TimeUp("ig"), t.opening("ig", 5 * minute + 10_000, timed))
+        t.onForeground("ig", 5 * minute + 10_000)
+        assertEquals(Prompt.TimeUp("ig"), t.prompt(5 * minute + 10_000, timed))
+        t.onForeground("home", 5 * minute + 20_000)
+        assertEquals(Prompt.Ask("ig"), t.opening("ig", 6 * minute + 1_000, timed))
+    }
+
     @Test fun movingInsideAnExpiredAppDoesNotEscape() {
         val t = SessionTracker()
         t.onForeground("ig", 0); t.start("ig", 0, 1)
@@ -125,8 +152,8 @@ class CoreTest {
 
     @Test fun gesturesHaveDefaultsAndTheListIsNeverLost() {
         assertEquals(Act.Search, Prefs().action(Trigger.SwipeUp).act)
-        assertEquals(Act.Apps, Prefs().action(Trigger.SwipeRight).act)
-        assertEquals(Act.None, Prefs().action(Trigger.SwipeLeft).act)
+        assertEquals(Act.Apps, Prefs().action(Trigger.SwipeLeft).act)
+        assertEquals(Act.None, Prefs().action(Trigger.SwipeRight).act)
         assertTrue(Prefs().canReachList)
         val none = Prefs().withAction(Trigger.SwipeUp, Action()).withAction(Trigger.SwipeLeft, Action()).withAction(Trigger.SwipeRight, Action())
         assertFalse(none.canReachList)

@@ -79,7 +79,7 @@ class LauncherUiTest {
         back()
         compose.waitForIdle()
         compose.onNodeWithText("3:40").assertIsDisplayed()
-        swipe(Offset(0.3f, 0.5f), Offset(0.8f, 0.5f), 80)
+        swipe(Offset(0.8f, 0.5f), Offset(0.3f, 0.5f), 80)
         search.assertIsDisplayed()
         assertTrue("a swipe must never open an app: ${host.log}", host.log.isEmpty())
     }
@@ -118,9 +118,34 @@ class LauncherUiTest {
         compose.onNodeWithText("3:40").assertIsDisplayed()
     }
 
+    @Test fun theSearchBarCanBePulledDownToGoHome() {
+        start(); openList()
+        val bar = search.fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { swipe(bar, bar + Offset(0f, height * .45f), 150) }
+        compose.waitForIdle()
+        search.assertDoesNotExistOrHidden()
+        compose.onNodeWithText("3:40").assertIsDisplayed()
+    }
+
+    @Test fun scrollingBackUpThroughTheListStaysInTheList() {
+        start(); openList()
+        swipe(Offset(.5f, .5f), Offset(.5f, .25f), 1500)
+        compose.onNodeWithText("AliExpress").assertIsNotDisplayed()
+        // One long pull reaches the top with way to spare, and stops there.
+        compose.onRoot().performTouchInput {
+            down(Offset(width * .5f, height * .15f)); repeat(20) { moveBy(Offset(0f, height * .04f)) }; up()
+        }
+        compose.waitForIdle()
+        search.assertIsDisplayed()
+        compose.onNodeWithText("AliExpress").assertIsDisplayed()
+        // The next one starts at the top, so it goes home.
+        swipe(Offset(.5f, .3f), Offset(.5f, .8f))
+        search.assertDoesNotExistOrHidden()
+    }
+
     @Test fun drawerSettingsReturnsToSearchAndScrollPosition() {
         start()
-        swipe(Offset(.15f, .52f), Offset(.8f, .52f))
+        swipe(Offset(.8f, .52f), Offset(.15f, .52f))
         swipe(Offset(.5f, .85f), Offset(.5f, .25f))
         compose.onNodeWithText("AliExpress").assertIsNotDisplayed()
         compose.onNodeWithContentDescription("Settings").performClick()
@@ -209,15 +234,15 @@ class LauncherUiTest {
         host.usageDay.value = day
         compose.waitForIdle()
         compose.onNodeWithText("1 h 24 min").performClick()
-        compose.onNodeWithText("Today").assertIsDisplayed()
+        compose.onNodeWithText("Screen time").assertIsDisplayed()
         compose.onNodeWithText("1 h 20 min").assertIsDisplayed()
     }
 
     @Test fun dockExplainsWhenUsageIsOff() {
         host.access = false
         start()
-        compose.onNodeWithText("Today").performClick()
-        compose.onNodeWithText("Not counting").assertIsDisplayed()
+        compose.onNodeWithText("Screen time").performClick()
+        compose.onNodeWithText("Screen time is off").assertIsDisplayed()
     }
 
     @Test fun favouritesShareOneColumnInSavedOrder() {
@@ -344,11 +369,11 @@ class LauncherUiTest {
         start()
         compose.onNodeWithText("Health").performTouchInput { longClick() }
         compose.waitForIdle()
-        compose.onNodeWithText("Wait before opening").performClick()
+        compose.onNodeWithText("Pause before opening").performClick()
         compose.waitForIdle()
         assertEquals(setOf(entry("Health").pkg), host.prefs.value.timed)
         compose.onNodeWithText("Rename").assertIsDisplayed()
-        compose.onNodeWithText("Wait before opening").performClick()
+        compose.onNodeWithText("Pause before opening").performClick()
         compose.waitForIdle()
         assertTrue(host.prefs.value.timed.isEmpty())
     }
@@ -439,21 +464,21 @@ class LauncherUiTest {
         assertEquals("session p.spotify 60", host.log[2])
     }
 
-    @Test fun swipeRightBringsTheKeyboardToo() {
+    @Test fun swipeLeftBringsTheKeyboardToo() {
         start()
-        swipe(Offset(.15f, .52f), Offset(.8f, .52f))
+        swipe(Offset(.8f, .52f), Offset(.15f, .52f))
         search.assertIsFocused()
         assertTrue(keyboardUp)
     }
 
-    @Test fun swipeRightShowsOneContinuousListWithoutKeyboard() {
+    @Test fun swipeLeftShowsOneContinuousListWithoutKeyboard() {
         host.update { it.copy(listKeyboard = false) }
         start()
-        swipe(Offset(.15f, .52f), Offset(.8f, .52f))
+        swipe(Offset(.8f, .52f), Offset(.15f, .52f))
         search.assertIsDisplayed().assertIsNotFocused()
         assertFalse(keyboardUp)
         compose.onNodeWithText("A–Z").assertDoesNotExist()
-        compose.onNodeWithText("Today").assertDoesNotExist()
+        compose.onNodeWithText("Screen time").assertDoesNotExist()
         val rows = listOf("Authenticator", "Booking", "Calculator").map {
             compose.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         }

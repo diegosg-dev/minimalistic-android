@@ -108,7 +108,7 @@ fun Label(
     maxLines: Int = 1,
     lineHeight: TextUnit = TextUnit.Unspecified,
     weight: FontWeight = FontWeight.Normal,
-    /** Steady digits, so the clock never shifts sideways. */
+    /** Medium digits, so the clock never shifts sideways. */
     tabular: Boolean = false,
 ) {
     BasicText(

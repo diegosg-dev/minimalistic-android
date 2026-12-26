@@ -106,6 +106,20 @@
                 android:resource="@xml/shorts_service" />
         </service>
 
+        <!-- The same for browsers: it looks at the address bar and nowhere else, and only while a website is limited. -->
+        <service
+            android:name=".service.SiteService"
+            android:exported="true"
+            android:label="@string/sites_service"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/sites_service" />
+        </service>
+
         <service
             android:name=".service.QuietService"
             android:exported="true"

@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.plain.R
 import app.plain.core.AppDay
+import app.plain.core.Friction
 import app.plain.core.Prompt
 import app.plain.core.Rules
 import app.plain.core.Spent
@@ -79,7 +81,7 @@ import kotlin.math.sin
 
 /** How much of the wait is left, from 1 to 0. Counted in real frames, so turning animations off cannot skip it. */
 @Composable
-private fun waitLeft(seconds: Int): FloatState {
+internal fun waitLeft(seconds: Int): FloatState {
     val left = remember(seconds) { mutableFloatStateOf(if (seconds > 0) 1f else 0f) }
     LaunchedEffect(seconds) {
         var before = withFrameNanos { it }
@@ -104,6 +106,8 @@ fun PromptCard(
     lastMinutes: Int?,
     /** Minutes left of the daily limit, if there is one. */
     leftToday: Int?,
+    /** The most minutes at once, if that is less than an hour. */
+    longest: Int?,
     onPick: (Int) -> Unit,
     onClose: () -> Unit,
 ) = Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 32.dp, bottom = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -124,7 +128,7 @@ fun PromptCard(
             Box(Modifier.fillMaxWidth(), Alignment.Center) {
                 when {
                     wait -> WaitBar(left, waitSeconds)
-                    asking -> Choice(lastMinutes, leftToday, dial, { dial = true }, onPick)
+                    asking -> TimeOffer(lastMinutes, minOf(leftToday ?: Friction.MOST, longest ?: Friction.MOST), dial, { dial = true }, onPick)
                     else -> SoftButton(pluralStringResource(R.plurals.more_minutes, Rules.EXTRA, Rules.EXTRA), Modifier.fillMaxWidth()) { onPick(Rules.EXTRA * 60) }
                 }
             }
@@ -137,7 +141,11 @@ fun PromptCard(
 private fun stopTitle(prompt: Prompt): String = when (prompt) {
     is Prompt.Blocked -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) } ?: stringResource(R.string.until_tomorrow)
     is Prompt.LimitUp -> stringResource(R.string.limit_is_up)
-    is Prompt.Closed -> prompt.until?.let { stringResource(R.string.closed_until, minuteTime(it)) } ?: stringResource(R.string.closed_always)
+    is Prompt.Closed -> when {
+        prompt.far != null -> stringResource(R.string.closed_until, momentText(prompt.far, remember(prompt) { System.currentTimeMillis() }))
+        prompt.until != null -> stringResource(R.string.closed_until, minuteTime(prompt.until))
+        else -> stringResource(R.string.closed_always)
+    }
     else -> stringResource(R.string.time_is_up)
 }
 
@@ -155,11 +163,11 @@ private fun usedToday(use: AppDay, leftToday: Int?): List<String> = listOfNotNul
 
 /** One time to say yes to, never longer than the last one. Any other is behind a second tap, on the dial. */
 @Composable
-private fun Choice(lastMinutes: Int?, leftToday: Int?, dial: Boolean, onDial: () -> Unit, onPick: (Int) -> Unit) {
-    val most = (leftToday ?: 60).coerceIn(1, 60)
+private fun TimeOffer(lastMinutes: Int?, longest: Int, dial: Boolean, onDial: () -> Unit, onPick: (Int) -> Unit) {
+    val most = longest.coerceIn(1, Friction.MOST)
     var minutes by remember { mutableIntStateOf(offerAfter(lastMinutes).coerceIn(1, most)) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (dial) Dial(minutes, 208.dp, most) { minutes = it }
+        if (dial) Dial(minutes, 208.dp, most, 60, { "$it" to pluralStringResource(R.plurals.minutes_word, it) }) { minutes = it }
         SoftButton(
             pluralStringResource(R.plurals.open_for, minutes, minutes), Modifier.fillMaxWidth().padding(top = if (dial) 18.dp else 0.dp, bottom = if (dial) 6.dp else 0.dp),
         ) { onPick(minutes * 60) }
@@ -175,7 +183,7 @@ private fun Choice(lastMinutes: Int?, leftToday: Int?, dial: Boolean, onDial: ()
 
 /** A line of light that closes in on its middle. No numbers: there is nothing to count along with. */
 @Composable
-private fun WaitBar(left: FloatState, seconds: Int) {
+internal fun WaitBar(left: FloatState, seconds: Int) {
     val secondsLeft by remember(left, seconds) { derivedStateOf { ceil(left.floatValue * seconds).toInt() } }
     val label = stringResource(R.string.wait_seconds, secondsLeft)
     Canvas(Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = label }) {
@@ -210,6 +218,7 @@ fun PauseScreen(
     onPick: (Int) -> Unit,
     onClose: () -> Unit,
     leftToday: Int? = null,
+    longest: Int? = null,
 ) {
     val enter = remember(prompt) { Animatable(0f) }
     LaunchedEffect(enter) { enter.animateTo(1f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) }
@@ -217,14 +226,14 @@ fun PauseScreen(
         Box(Modifier.fillMaxSize().blur(SOFT).sidePadding().alpha(0.28f).clearAndSetSemantics { }) { Clock(info) { } }
         // Nothing underneath can be touched.
         Box(Modifier.fillMaxSize().pointerInput(Unit) { })
-        PromptFrame(
+        CardFrame(
             Modifier.align(Alignment.Center).cardMargins().graphicsLayer {
                 alpha = enter.value
                 scaleX = 0.94f + 0.06f * enter.value
                 scaleY = scaleX
             },
         ) {
-            key(prompt) { PromptCard(appName, prompt, waitSeconds, use, lastMinutes, leftToday, onPick, onClose) }
+            key(prompt) { PromptCard(appName, prompt, waitSeconds, use, lastMinutes, leftToday, longest, onPick, onClose) }
         }
     }
 }
@@ -245,32 +254,34 @@ fun SpentRow(spent: Spent, modifier: Modifier = Modifier) {
     }
 }
 
-/** One turn is an hour. Drag anywhere on it, or tap a point. */
+/** One turn has [turn] steps, of which [most] can be reached. Drag anywhere on it, or tap a point. [face] writes a step out. */
 @Composable
-private fun Dial(minutes: Int, diameter: Dp, most: Int, onChange: (Int) -> Unit) {
+internal fun Dial(step: Int, diameter: Dp, most: Int, turn: Int, face: @Composable (Int) -> Pair<String, String>, onChange: (Int) -> Unit) {
     val text = Ink.text
     val line = Ink.track
     val haptics = LocalHapticFeedback.current
-    val current by rememberUpdatedState(minutes)
+    val current by rememberUpdatedState(step)
     val change by rememberUpdatedState(onChange)
     var dragging by remember { mutableStateOf(false) }
     val shown by animateFloatAsState(
-        minutes.toFloat(), if (dragging) snap() else spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow), label = "dial",
+        step.toFloat(), if (dragging) snap() else spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow), label = "dial",
     )
     val knob by animateFloatAsState(if (dragging) 1f else 0f, tween(140), label = "knob")
     val label = stringResource(R.string.how_long)
+    val said = face(step).let { "${it.first} ${it.second}" }
     Box(
         Modifier.size(diameter)
             .semantics {
                 contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(minutes.toFloat(), 1f..most.toFloat().coerceAtLeast(2f), (most - 2).coerceAtLeast(0))
+                stateDescription = said
+                progressBarRangeInfo = ProgressBarRangeInfo(step.toFloat(), 1f..most.toFloat().coerceAtLeast(2f), (most - 2).coerceAtLeast(0))
                 setProgress { change(it.roundToInt().coerceIn(1, most)); true }
             }
-            .pointerInput(most) {
+            .pointerInput(most, turn) {
                 fun at(p: Offset): Int {
-                    val turn = atan2(p.x - size.width / 2f, size.height / 2f - p.y) / (2 * PI)
-                    val m = ((if (turn < 0) turn + 1 else turn) * 60).roundToInt()
-                    return if (m == 0) 60 else m
+                    val part = atan2(p.x - size.width / 2f, size.height / 2f - p.y) / (2 * PI)
+                    val m = ((if (part < 0) part + 1 else part) * turn).roundToInt()
+                    return if (m == 0) turn else m
                 }
                 fun set(wished: Int) {
                     val m = wished.coerceAtMost(most)
@@ -292,8 +303,8 @@ private fun Dial(minutes: Int, diameter: Dp, most: Int, onChange: (Int) -> Unit)
                             if (!c.pressed) break
                             dragging = true
                             val m = at(c.position)
-                            // Stop at the top instead of jumping between 1 and 60.
-                            value = if (abs(m - value) > 30) (if (value > 30) 60 else 1) else m
+                            // Stop at the top instead of jumping between the first and the last.
+                            value = if (abs(m - value) > turn / 2) (if (value > turn / 2) turn else 1) else m
                             set(value)
                         }
                     } finally {
@@ -308,15 +319,16 @@ private fun Dial(minutes: Int, diameter: Dp, most: Int, onChange: (Int) -> Unit)
             val pad = 12.dp.toPx()
             val area = Size(size.width - 2 * pad, size.height - 2 * pad)
             drawArc(line, 0f, 360f, false, Offset(pad, pad), area, style = Stroke(w))
-            val sweep = shown / 60f * 360f
+            val sweep = shown / turn * 360f
             drawArc(text, -90f, sweep, false, Offset(pad, pad), area, style = Stroke(w, cap = StrokeCap.Round))
             val a = (sweep - 90f) * PI.toFloat() / 180f
             val r = area.width / 2
             drawCircle(text, (8 + 3 * knob).dp.toPx(), Offset(size.width / 2 + r * cos(a), size.height / 2 + r * sin(a)))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Label(shown.roundToInt().coerceAtLeast(1).toString(), size = 56.sp, weight = FontWeight.Light, tabular = true)
-            Label(pluralStringResource(R.plurals.minutes_word, minutes), size = 15.sp, color = Ink.dim)
+            val (number, unit) = face(shown.roundToInt().coerceIn(1, turn))
+            Label(number, size = 56.sp, weight = FontWeight.Light, tabular = true)
+            Label(unit, size = 15.sp, color = Ink.dim)
         }
     }
 }

@@ -27,13 +27,12 @@ fun QuietPage(
     val on = quiet.on && allowed
     SwitchRow(stringResource(R.string.quiet_switch), on, onChange = onSwitch)
     Note(stringResource(R.string.quiet_note))
+    // Switching it on does nothing by itself, and the page should say so.
+    if (on && quiet.others == Arrival.Now && Arrival.Later !in quiet.apps.values) Note(stringResource(R.string.quiet_nothing))
     if (allowed) NavRow(
         stringResource(R.string.held_now), if (held == 0) stringResource(R.string.none) else held.toString(), onClick = onInbox,
     )
     if (on) {
-        Section(stringResource(R.string.deliveries))
-        quiet.times.forEach { time -> NavRow(minuteTime(time)) { onTime(time) } }
-        if (quiet.times.size < MAX_TIMES) ActionRow(stringResource(R.string.add_time), onClick = onAddTime)
         Section(stringResource(R.string.apps_section))
         NavRow(
             stringResource(R.string.apps_with_choice),
@@ -45,6 +44,9 @@ fun QuietPage(
             listOf(Arrival.Now to stringResource(R.string.arrive_now), Arrival.Later to stringResource(R.string.arrive_later)), quiet.others,
             onSelect = onOthers,
         )
+        Section(stringResource(R.string.deliveries))
+        quiet.times.forEach { time -> NavRow(minuteTime(time)) { onTime(time) } }
+        if (quiet.times.size < MAX_TIMES) ActionRow(stringResource(R.string.add_time), onClick = onAddTime)
     }
     if (quiet.people.isNotEmpty()) {
         Section(stringResource(R.string.always_through))

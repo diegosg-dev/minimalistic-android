@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -56,11 +57,13 @@ import app.plain.core.Catalog
 import app.plain.core.Feed
 import app.plain.core.Folder
 import app.plain.core.Hours
+import app.plain.core.Level
 import app.plain.core.Prefs
 import app.plain.core.Prompt
 import app.plain.core.Quiet
 import app.plain.core.Review
 import app.plain.core.Rules
+import app.plain.core.Site
 import app.plain.core.Spent
 import app.plain.core.Trigger
 import app.plain.core.WeekBack
@@ -72,6 +75,8 @@ import app.plain.service.Held
 import app.plain.service.PlainService
 import kotlinx.coroutines.flow.StateFlow
 
+const val GOOGLE_APP = "com.google.android.googlequicksearchbox"
+
 /** Everything the screens need from Android, so they can be tested without a device. */
 interface LauncherHost {
     val prefs: StateFlow<Prefs>
@@ -82,6 +87,8 @@ interface LauncherHost {
     /** Packages that no limit may touch. */
     val exempt: Set<String>
 
+    /** Wall-clock time. */
+    fun now(): Long
     fun update(transform: (Prefs) -> Prefs)
     fun changeRules(change: (Rules) -> Rules)
     fun launch(app: AppEntry)
@@ -113,6 +120,8 @@ interface LauncherHost {
     fun searchWeb(query: String)
     /** Google's own search box, ready to type in. */
     fun openGoogle()
+    /** The address bar of [browser], ready to type in. False if it has no way to start there. */
+    fun searchIn(browser: AppEntry): Boolean
     /** Packages of the web browsers on this phone. */
     fun browsers(): Set<String>
     fun lockScreen(): Boolean
@@ -125,6 +134,8 @@ interface LauncherHost {
     fun isAccessEnabled(): Boolean
     /** The separate access that notices short videos inside other apps. */
     fun isShortsEnabled(): Boolean
+    /** The separate access that notices limited websites in browser tabs. */
+    fun isSitesEnabled(): Boolean
     fun openAccessSettings()
     fun isQuietAllowed(): Boolean
     fun openPip()
@@ -153,7 +164,7 @@ private sealed interface Layer {
     data class Sub(val target: SettingsTarget) : Page {
         override val depth = when (target) {
             SettingsTarget.Gestures, SettingsTarget.HomeApps, SettingsTarget.More -> 2
-            SettingsTarget.SlowApps, SettingsTarget.QuietApps, SettingsTarget.Inbox, SettingsTarget.Week -> 4
+            SettingsTarget.SlowApps, SettingsTarget.Tune, SettingsTarget.QuietApps, SettingsTarget.Inbox, SettingsTarget.Week -> 4
             else -> 3
         }
     }
@@ -163,6 +174,7 @@ private sealed interface Layer {
     data class HoursEdit(val key: String) : Page { override val depth = 4 }
     data class HoursApps(val key: String) : Page { override val depth = 5 }
     data object ShortsAccess : Page { override val depth = 6 }
+    data object SitesAccess : Page { override val depth = 6 }
     data object Access : Page { override val depth = 6 }
     data object QuietAccess : Page { override val depth = 5 }
     /** Not a data class: asking again is always a new prompt, with a new wait. */
@@ -174,10 +186,24 @@ private sealed interface Layer {
     /** Without an [id] this is a new folder. */
     data class FolderName(val id: String?) : Panel
     data class LimitsOf(val app: AppItem) : Panel
+    /** Everything in [places] at once: an app, or what is in a folder. */
+    data class Block(val name: String, val places: Set<String>) : Panel
+    data class HoursName(val key: String) : Panel
+    /** Over the card or page that offered it. */
+    class CustomTime(val custom: Custom) : Panel
+    data class AddSite(val use: SiteUse) : Panel
+    data class TypeSite(val use: SiteUse) : Panel
     data class HoursTime(val key: String, val start: Boolean) : Panel
     data class Delivery(val index: Int) : Panel
     data class ArrivalOf(val app: AppItem) : Panel
     data class HeldItem(val item: Held) : Panel
+}
+
+/** What a website is being added for. */
+private sealed interface SiteUse {
+    data object Slow : SiteUse
+    data object Limit : SiteUse
+    data class In(val hours: String) : SiteUse
 }
 
 @Composable
@@ -196,6 +222,7 @@ fun LauncherRoot(
     var isDefaultHome by remember { mutableStateOf(host.isDefaultHome()) }
     var accessEnabled by remember { mutableStateOf(host.isAccessEnabled()) }
     var shortsEnabled by remember { mutableStateOf(host.isShortsEnabled()) }
+    var sitesEnabled by remember { mutableStateOf(host.isSitesEnabled()) }
     var quietAllowed by remember { mutableStateOf(host.isQuietAllowed()) }
     /** What the user wanted when they were sent to allow notification access. */
     var afterQuiet by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -209,8 +236,10 @@ fun LauncherRoot(
         accessEnabled = host.isAccessEnabled()
         quietAllowed = host.isQuietAllowed()
         shortsEnabled = host.isShortsEnabled()
+        sitesEnabled = host.isSitesEnabled()
         if (accessEnabled) layers.remove(Layer.Access)
         if (shortsEnabled) layers.remove(Layer.ShortsAccess)
+        if (sitesEnabled) layers.remove(Layer.SitesAccess)
         if (quietAllowed) {
             layers.remove(Layer.QuietAccess)
             afterQuiet?.invoke()
@@ -233,13 +262,22 @@ fun LauncherRoot(
     fun back() {
         val left = layers.removeLastOrNull()
         if (left == Layer.QuietAccess) afterQuiet = null
-        if (left is Layer.Ask && left.prompt !is Prompt.TimeUp) host.declined(left.app.entry.pkg)
+        if (left is Layer.Ask && left.prompt !is Prompt.TimeUp) host.declined(left.app.entry.place)
     }
 
     fun open(app: AppItem) {
         if (app.inside != null) { layers.add(Layer.OpenFolder(app.id)); return }
-        val prompt = host.promptBefore(app.entry.pkg)
-        if (prompt == null) host.launch(app.entry) else layers.add(Layer.Ask(app, prompt, host.useToday(app.entry.pkg)))
+        val prompt = host.promptBefore(app.entry.place)
+        if (prompt == null) host.launch(app.entry) else layers.add(Layer.Ask(app, prompt, host.useToday(app.entry.place)))
+    }
+
+    /** Swiping up is for searching, so Google or a browser opens there ready to type in. Not past a question that is due. */
+    fun searchIn(app: AppItem): Boolean = app.entry.run {
+        when {
+            work || twin || shortcut != null || host.promptBefore(place) != null -> false
+            pkg == GOOGLE_APP -> { host.openGoogle(); true }
+            else -> pkg in host.browsers() && host.searchIn(this)
+        }
     }
 
     fun needAccess() {
@@ -250,6 +288,11 @@ fun LauncherRoot(
     fun needShorts() {
         shortsEnabled = host.isShortsEnabled()
         if (!shortsEnabled && Layer.ShortsAccess !in layers) layers.add(Layer.ShortsAccess)
+    }
+
+    fun needSites() {
+        sitesEnabled = host.isSitesEnabled()
+        if (!sitesEnabled && Layer.SitesAccess !in layers) layers.add(Layer.SitesAccess)
     }
 
     /** Runs [then] at once if Plain may see notifications, otherwise after the user has allowed it. */
@@ -280,7 +323,7 @@ fun LauncherRoot(
             Act.Search -> panes.openWith(keyboard = true)
             Act.Apps -> panes.openWith(keyboard = prefs.listKeyboard)
             // An app that was uninstalled: offer to choose another instead of doing nothing.
-            Act.App -> catalog.find(action.app)?.let(::open) ?: layers.add(Layer.PickApp(trigger)).let { }
+            Act.App -> catalog.find(action.app)?.let { if (trigger != Trigger.SwipeUp || !searchIn(it)) open(it) } ?: layers.add(Layer.PickApp(trigger)).let { }
             Act.Notifications -> host.openNotifications()
             Act.QuickSettings -> host.openQuickSettings()
             Act.Lock -> if (!host.lockScreen() && PlainService.canLock) needAccess()
@@ -305,19 +348,31 @@ fun LauncherRoot(
         val added = host.prefs.value.chosen.limited - before
         // The first access goes on top, so it is asked for first and the second only after it.
         if (added.any { Feed.of(it) != null }) needShorts()
+        // One that is installed as an app is noticed without looking into the browser.
+        if (catalog.sites(added).isNotEmpty()) needSites()
         if (added.isNotEmpty()) needAccess()
     }
 
-    val slowable = remember(catalog) { catalog.packages.map { it.entry.pkg }.toSet() - host.exempt }
+    val slowable = remember(catalog) { catalog.packages.map { it.entry.place }.toSet() - host.exempt }
+    val off = listOfNotNull(
+        if (!shortsEnabled && catalog.feeds.any { it.entry.pkg in prefs.chosen.limited }) Notice(stringResource(R.string.shorts_off), ::needShorts) else null,
+        if (!sitesEnabled && catalog.sites(prefs.chosen.limited).isNotEmpty()) Notice(stringResource(R.string.sites_off), ::needSites) else null,
+    )
 
-    /** One tap for all of them. Which apps they were is kept for the next time. */
-    fun switchSlow(on: Boolean) {
-        if (!on) {
-            host.update { it.copy(picked = it.chosen.timed) }
-            return changeLimits { it.copy(timed = emptySet()) }
-        }
+    /** Which apps they were is kept for the next time. */
+    fun stopSlowing() {
+        if (host.prefs.value.chosen.timed.isEmpty()) return
+        host.update { it.copy(picked = it.chosen.timed) }
+        changeLimits { it.copy(timed = emptySet()) }
+    }
+
+    fun custom(custom: Custom) { layers.add(Layer.CustomTime(custom)) }
+
+    /** One tap for all of them. Without a [level] the numbers stay as the user tuned them. */
+    fun slowTo(level: Level?) {
         val apps = host.prefs.value.slowed(slowable).ifEmpty { distracting intersect slowable }
-        if (apps.isEmpty()) go(SettingsTarget.SlowApps) else changeLimits { it.copy(timed = apps) }
+        changeLimits { it.copy(timed = apps).run { if (level == null) this else at(level) } }
+        if (apps.isEmpty()) go(SettingsTarget.SlowApps)
     }
 
     fun toggleSlow(pkg: String) {
@@ -326,6 +381,23 @@ fun LauncherRoot(
         host.update { it.withPicked(next) }
         if (now.chosen.timed.isNotEmpty()) changeLimits { it.copy(timed = next) }
     }
+
+    fun use(site: String, use: SiteUse) {
+        layers.removeAll { it is Layer.AddSite || it is Layer.TypeSite }
+        fun card() = layers.add(Layer.LimitsOf((catalog.packages + catalog.sites(setOf(site))).first { it.entry.place == site }))
+        when (use) {
+            // It pauses from now on, also when nothing else does. The card comes first, under the page that may ask for access.
+            SiteUse.Slow -> {
+                card()
+                if (site !in host.prefs.value.chosen.timed) changeLimits { it.toggledTimed(site) }
+            }
+            SiteUse.Limit -> card()
+            is SiteUse.In -> changeLimits { r -> r.copy(hours = r.hours.map { if (it.key == use.hours) it.copy(apps = it.apps + site) else it }) }
+        }
+    }
+
+    /** What can be blocked among [apps]: the phone itself always opens. */
+    fun blockable(apps: List<AppItem>) = apps.filter { it.entry.pkg !in host.exempt }.mapTo(LinkedHashSet()) { it.entry.place }
 
     fun changeQuiet(change: (Quiet) -> Quiet) = host.update { it.copy(quiet = change(it.quiet)) }
 
@@ -361,7 +433,7 @@ fun LauncherRoot(
         Box(Modifier.fillMaxSize().background(Ink.back)) {
             // Minutes left only need to be right to the minute, so the clock's own tick is enough.
             val left = remember(info.time, visits, catalog.favourites) {
-                catalog.favourites.mapNotNull { app -> host.sessionLeft(app.entry.pkg)?.let { app.entry.pkg to it } }.toMap()
+                catalog.favourites.mapNotNull { app -> host.sessionLeft(app.entry.place)?.let { app.entry.place to it } }.toMap()
             }
             val leftText = left.mapValues { stringResource(R.string.left_short, ((it.value + 59_999) / 60_000).toInt()) }
             val today = if (accessEnabled) remember(usageDay, visits, info.time, info.date) {
@@ -379,7 +451,7 @@ fun LauncherRoot(
                 screenTime = remember(today) { today?.ms },
                 week = remember(visits, info.date, accessEnabled) { if (accessEnabled) host.sundayLook() else null }
                     ?.let { Notice(weekLine(it)) { go(SettingsTarget.Week) } },
-                status = { leftText[it.entry.pkg] },
+                status = { leftText[it.entry.place] },
                 waiting = if (prefs.dots) waiting else emptySet(),
             )
             DrawerPane(
@@ -415,14 +487,15 @@ fun LauncherRoot(
                     val way = if (targetState.depth >= initialState.depth) 1 else -1
                     val move = spring<IntOffset>(Spring.DampingRatioNoBouncy, 700f)
                     (fadeIn(tween(170)) + slideInHorizontally(move) { way * it / 9 }) togetherWith
-                        (fadeOut(tween(130)) + slideOutHorizontally(move) { -way * it / 9 })
+                        (fadeOut(tween(130)) + slideOutHorizontally(move) { -way * it / 9 }) using null
                 },
                 label = "page",
             ) { shown ->
                 when (shown) {
-                    Layer.Home -> Unit
+                    // As big as any page. An empty home would have pages grow out of its corner.
+                    Layer.Home -> Spacer(Modifier.fillMaxSize())
                     Layer.Settings -> SettingsPage(
-                        prefs, catalog, accessEnabled, host::update,
+                        prefs, catalog, accessEnabled, quietAllowed, today?.ms,
                         open = ::go, onBack = ::back,
                     )
                     is Layer.Sub -> when (shown.target) {
@@ -432,30 +505,50 @@ fun LauncherRoot(
                             { app -> host.update { if (app.id in it.favourites) it.withoutFavourite(app.id) else it.withFavourite(app.id) } },
                             onFolder = { layers.add(Layer.FolderApps(it.id)) }, onNewFolder = { layers.add(Layer.FolderName(null)) }, ::back,
                         )
-                        SettingsTarget.Limits -> LimitsPage(prefs, catalog, host.exempt, shortsEnabled, { layers.add(Layer.LimitsOf(it)) }, ::needShorts, keepStrict, ::back)
+                        SettingsTarget.Limits -> LimitsPage(
+                            prefs, catalog, host.exempt, off, { layers.add(Layer.LimitsOf(it)) }, { layers.add(Layer.AddSite(SiteUse.Limit)) }, keepStrict, ::back,
+                        )
                         SettingsTarget.Hours -> HoursPage(
-                            prefs, { layers.add(Layer.HoursEdit(it.key)) },
-                            onAdd = {
-                                val hours = Hours("h${System.currentTimeMillis()}")
+                            prefs, off,
+                            blocked = remember(prefs.blockedUntil, catalog, info.time) {
+                                val now = host.now()
+                                prefs.blockedUntil.filterValues { it > now }.toList().sortedBy { it.second }.map { (place, end) ->
+                                    val name = catalog.nameFor(place)
+                                    AppItem(AppEntry(place, "", 0, name), name) to end
+                                }
+                            }.map { (app, end) -> app to momentText(end, host.now()) },
+                            onBlocked = { layers.add(Layer.Block(it.name, setOf(it.entry.pkg))) },
+                            onEdit = { layers.add(Layer.HoursEdit(it.key)) },
+                            onAdd = { idea ->
+                                val key = "h${System.currentTimeMillis()}"
+                                // An idea comes with the apps that are slowed down, or would be.
+                                val hours = idea?.copy(key = key, apps = prefs.slowed(slowable)) ?: Hours(key)
                                 changeLimits { it.copy(hours = it.hours + hours) }
                                 layers.add(Layer.HoursEdit(hours.key))
                             },
                             keepStrict, ::back,
                         )
-                        SettingsTarget.More -> MoreSettingsPage(prefs, catalog, accessEnabled, quietAllowed, ::go, ::back)
+                        SettingsTarget.More -> MoreSettingsPage(prefs, accessEnabled, host::update, ::go, ::back)
                         SettingsTarget.Slow -> SlowPage(
-                            prefs, catalog, slowable, shortsEnabled, quietAllowed, changeLimits, ::switchSlow, ::toggleSlow,
-                            onAdd = { go(SettingsTarget.SlowApps) }, onShorts = ::needShorts, onQuiet = { withQuiet { } }, onPip = host::openPip, keepStrict, ::back,
+                            prefs, catalog, slowable, off,
+                            onOff = ::stopSlowing, onLevel = ::slowTo,
+                            // Like any level it is on once it is tapped. What still needs an answer goes over the page with the numbers.
+                            onTune = { go(SettingsTarget.Tune); if (prefs.chosen.timed.isEmpty()) slowTo(null) }, onApp = ::toggleSlow,
+                            onAdd = { go(SettingsTarget.SlowApps) }, onSite = { layers.add(Layer.AddSite(SiteUse.Slow)) },
+                            onOpen = { layers.add(Layer.LimitsOf(it)) }, now = host::now, keepStrict, ::back,
                         )
+                        SettingsTarget.Tune -> TunePage(prefs, quietAllowed, changeLimits, ::custom, onLine = { on -> host.update { it.copy(timeLine = on) } }, onQuiet = { withQuiet { } }, onPip = host::openPip, keepStrict, ::back)
                         SettingsTarget.SlowApps -> {
                             val first = remember { prefs.slowed(slowable) }
-                            val apps = remember(catalog) { catalog.packages.filter { it.entry.pkg !in host.exempt }.sortedBy { it.entry.pkg !in first } }
+                            val sites = catalog.sites(prefs.slowed(slowable) + first)
+                            val apps = sites + remember(catalog) { catalog.packages.filter { it.entry.pkg !in host.exempt }.sortedBy { it.entry.place !in first } }
                             PickAppsPage(
-                                stringResource(R.string.add_app), null, apps, { it.entry.pkg in prefs.slowed(slowable) }, true, { toggleSlow(it.entry.pkg) }, ::back,
+                                stringResource(R.string.add_app), null, apps, { it.entry.place in prefs.slowed(slowable) }, true, { toggleSlow(it.entry.place) }, ::back,
+                                extra = stringResource(R.string.add_site) to { layers.add(Layer.AddSite(SiteUse.Slow)) },
                             )
                         }
                         SettingsTarget.Today -> TodayPage(
-                            remember(visits, info.time) { host.review() }, catalog, accessEnabled, prefs.slowToLoosen && prefs.budgets.isNotEmpty(), ::needAccess,
+                            remember(visits, info.time) { host.review() }, catalog, accessEnabled, prefs.slowToLoosen && prefs.rules.hasBudgets, ::needAccess,
                             onClear = { host.clearUsage(); visits++ }, onWeek = { go(SettingsTarget.Week) }, ::back,
                         )
                         SettingsTarget.Week -> remember(visits) { host.review().week }?.let { WeekPage(it, catalog, ::back) }
@@ -481,9 +574,10 @@ fun LauncherRoot(
                         SettingsTarget.Inbox -> InboxPage(remember(visits, info.time) { host.held() }, catalog, { layers.add(Layer.HeldItem(it)) }, ::back)
                         SettingsTarget.Hidden -> HiddenPage(catalog.hidden, ::options, ::back)
                         SettingsTarget.Permissions -> PermissionsPage(
-                            isDefaultHome, accessEnabled, shortsEnabled, quietAllowed, remember { host.isProtected() },
+                            isDefaultHome, accessEnabled, shortsEnabled, sitesEnabled, quietAllowed, remember { host.isProtected() },
                             host::openHomeSettings, { go(SettingsTarget.Access) },
                             { if (shortsEnabled) host.openAccessSettings() else needShorts() },
+                            { if (sitesEnabled) host.openAccessSettings() else needSites() },
                             { if (quietAllowed) host.openQuietAccess() else withQuiet { } }, host::openBatterySettings, ::back,
                         )
                         SettingsTarget.Phone -> PhonePage(host::openSystem, ::back)
@@ -505,6 +599,7 @@ fun LauncherRoot(
                     is Layer.HoursEdit -> prefs.chosen.hours.firstOrNull { it.key == shown.key }?.let { hours ->
                         HoursEditPage(
                             hours, prefs, onChange = { next -> changeLimits { it.withHours(next) } },
+                            onName = { layers.add(Layer.HoursName(hours.key)) },
                             onApps = { layers.add(Layer.HoursApps(hours.key)) }, onTime = { layers.add(Layer.HoursTime(hours.key, it)) },
                             onRemove = { layers.remove(shown); changeLimits { r -> r.copy(hours = r.hours.filterNot { it.key == hours.key }) } },
                             keepStrict, ::back,
@@ -513,15 +608,16 @@ fun LauncherRoot(
                     is Layer.HoursApps -> prefs.chosen.hours.firstOrNull { it.key == shown.key }?.let { hours ->
                         // Yours first. Decided once, so rows never move under the finger.
                         val first = remember { hours.apps }
-                        val apps = remember(catalog) {
-                            (catalog.feeds + catalog.packages.filter { it.entry.pkg !in host.exempt }).sortedBy { it.entry.pkg !in first }
+                        val sites = catalog.sites(prefs.chosen.limited + prefs.picked.orEmpty())
+                        val apps = remember(catalog, sites.size) {
+                            (sites + catalog.feeds + catalog.packages.filter { it.entry.pkg !in host.exempt }).sortedBy { it.entry.place !in first }
                         }
                         PickAppsPage(
-                            stringResource(R.string.closed_apps), null, apps, { it.entry.pkg in hours.apps }, true,
+                            stringResource(R.string.closed_apps), null, apps, { it.entry.place in hours.apps }, true,
                             { app ->
-                                val pkg = app.entry.pkg
+                                val pkg = app.entry.place
                                 changeLimits { it.withHours(hours.copy(apps = if (pkg in hours.apps) hours.apps - pkg else hours.apps + pkg)) }
-                            }, ::back,
+                            }, ::back, extra = stringResource(R.string.add_site) to { layers.add(Layer.AddSite(SiteUse.In(hours.key))) },
                         )
                     }
                     is Layer.ActionFor -> ActionPage(
@@ -533,15 +629,16 @@ fun LauncherRoot(
                     )
                     Layer.Access -> AccessPage(remember { host.isProtected() }, host::openAccessSettings, host::showOwnInfo, ::back)
                     Layer.ShortsAccess -> ShortsAccessPage(host::openAccessSettings, host::showOwnInfo, ::back)
+                    Layer.SitesAccess -> SitesAccessPage(host::openAccessSettings, host::showOwnInfo, ::back)
                     Layer.QuietAccess -> QuietAccessPage(host::openQuietAccess, host::showOwnInfo, ::back)
                 }
             }
 
-            Question(asking, onDismiss = ::back) { ask ->
-                val pkg = ask.app.entry.pkg
+            CenterCard(asking, onDismiss = ::back) { ask ->
+                val pkg = ask.app.entry.place
                 PromptCard(
-                    ask.app.name, ask.prompt, waitFor(ask.prompt, ask.use.extended), ask.use,
-                    prefs.lastMinutes[pkg], prefs.budgets[pkg]?.let { it - ask.use.minutes },
+                    ask.app.name, ask.prompt, waitFor(ask.prompt, ask.use.extended, prefs.rules), ask.use,
+                    prefs.lastMinutes[pkg], prefs.rules.budget(pkg)?.let { it - ask.use.minutes }, prefs.friction.longest,
                     onPick = { seconds ->
                         if (ask.prompt is Prompt.Ask) host.update { it.copy(lastMinutes = it.lastMinutes + (pkg to seconds / 60)) }
                         host.startSession(pkg, seconds, extra = ask.prompt.pastLimit)
@@ -550,18 +647,19 @@ fun LauncherRoot(
                     onClose = ::back,
                 )
             }
-            Sheet(layers.lastOrNull().takeIf { it !is Layer.Ask } as? Layer.Panel, onDismiss = ::back) { panel ->
+            CenterCard(layers.lastOrNull().takeIf { it !is Layer.Ask } as? Layer.Panel, onDismiss = ::back) { panel ->
                 when (panel) {
                     is Layer.Ask -> Unit
                     is Layer.Menu -> Menu(
                         panel, prefs, catalog, host,
                         onShortcut = { layers.remove(panel); open(AppItem(it, it.label)) },
                         onTimed = {
-                            changeLimits { it.toggledTimed(panel.app.entry.pkg) }
+                            changeLimits { it.toggledTimed(panel.app.entry.place) }
                             // On its own page the permission takes over; there is no menu to come back to.
                             if (layers.lastOrNull() != panel) layers.remove(panel)
                         },
                         onLimit = { layers.add(Layer.LimitsOf(it)) },
+                        onBlock = { layers.add(Layer.Block(panel.app.name, setOf(panel.app.entry.place))) },
                         onRename = { layers.add(Layer.Rename(panel.app)) },
                         close = { layers.remove(panel) },
                     )
@@ -573,9 +671,13 @@ fun LauncherRoot(
                         FolderCard(folder, ::open, ::options, onChoose = { layers.remove(panel); layers.add(Layer.FolderApps(panel.id)) })
                     }
                     is Layer.FolderOptions -> catalog.find(panel.id)?.let { folder ->
+                        val places = blockable(folder.inside.orEmpty())
                         FolderMenu(
                             folder,
                             onChoose = { layers.remove(panel); layers.add(Layer.FolderApps(panel.id)) },
+                            onBlock = if (places.isEmpty()) null else {
+                                { layers.remove(panel); layers.add(Layer.Block(folder.name, places)) }
+                            },
                             onRename = { layers.remove(panel); layers.add(Layer.FolderName(panel.id)) },
                             onRemove = { layers.remove(panel); host.update { it.withoutFolder(panel.id) } },
                         )
@@ -594,7 +696,38 @@ fun LauncherRoot(
                             }
                         }
                     }
-                    is Layer.LimitsOf -> LimitForm(panel.app, prefs, changeLimits)
+                    is Layer.LimitsOf -> {
+                        val places = setOf(panel.app.entry.place)
+                        LimitForm(
+                            panel.app, prefs, prefs.rules.blockEnd(places, host.now())?.let { stringResource(R.string.until, momentText(it, host.now())) }, changeLimits, ::custom,
+                            onBlock = { layers.remove(panel); layers.add(Layer.Block(panel.app.name, places)) },
+                        )
+                    }
+                    is Layer.Block -> BlockForm(
+                        panel.name, panel.places, prefs, remember { host.now() }, ::custom,
+                        onBlock = { ms -> layers.remove(panel); changeLimits { it.withBlock(panel.places, host.now() + ms) } },
+                        onUnblock = { layers.remove(panel); changeLimits { it.withoutBlock(panel.places) } },
+                        onClose = ::back,
+                    )
+                    is Layer.CustomTime -> CustomForm(panel.custom) { value -> layers.remove(panel); panel.custom.onSet(value) }
+                    is Layer.HoursName -> prefs.chosen.hours.firstOrNull { it.key == panel.key }?.let { hours ->
+                        RenameForm(stringResource(R.string.name), hours.name, hoursTitle(hours.copy(name = ""))) { typed ->
+                            layers.remove(panel)
+                            changeLimits { it.withHours(hours.copy(name = typed.trim())) }
+                        }
+                    }
+                    is Layer.AddSite -> SiteForm(
+                        when (val use = panel.use) {
+                            SiteUse.Slow -> prefs.slowed(slowable)
+                            SiteUse.Limit -> prefs.chosen.limited
+                            is SiteUse.In -> prefs.chosen.hours.firstOrNull { it.key == use.hours }?.apps.orEmpty()
+                        },
+                        onPick = { use(it, panel.use) }, onOther = { layers.remove(panel); layers.add(Layer.TypeSite(panel.use)) },
+                    )
+                    is Layer.TypeSite -> RenameForm(stringResource(R.string.add_site), "", stringResource(R.string.site_example), stringResource(R.string.add), KeyboardType.Uri) { typed ->
+                        // What is no address stays there to be corrected.
+                        Site.typed(typed)?.let { use(Site.key(it), panel.use) }
+                    }
                     is Layer.HoursTime -> prefs.chosen.hours.firstOrNull { it.key == panel.key }?.let { hours ->
                         TimeForm(
                             stringResource(if (panel.start) R.string.closes else R.string.opens), if (panel.start) hours.start else hours.end,
@@ -642,18 +775,19 @@ private fun Menu(
     onShortcut: (AppEntry) -> Unit,
     onTimed: () -> Unit,
     onLimit: (AppItem) -> Unit,
+    onBlock: () -> Unit,
     onRename: () -> Unit,
     close: () -> Unit,
 ) {
     val app = menu.app
-    val pkg = app.entry.pkg
+    val pkg = app.entry.place
 
     @Composable
     fun choice(label: Int, enabled: Boolean = true, value: String? = null, action: () -> Unit) =
         MenuChoice(stringResource(label), enabled, value) { close(); action() }
 
     val hidden = app.id in prefs.hidden
-    val limitable = pkg !in host.exempt
+    val limitable = app.entry.pkg !in host.exempt
     AppMenu(
         app,
         spent = remember { host.spent(pkg) },
@@ -667,7 +801,10 @@ private fun Menu(
         timed = if (limitable) pkg in prefs.chosen.timed else null,
         onTimed = onTimed,
         choices = listOfNotNull(
-            if (limitable) choice(R.string.time_a_day, value = prefs.chosen.budgets[pkg]?.let { duration(it * 60_000L) } ?: stringResource(R.string.no_limit)) { onLimit(app) } else null,
+            if (limitable) choice(R.string.time_a_day, value = prefs.chosen.budget(pkg)?.let { duration(it * 60_000L) } ?: stringResource(R.string.no_limit)) { onLimit(app) } else null,
+            if (limitable) choice(
+                R.string.block_for, value = prefs.rules.blockEnd(setOf(pkg), host.now())?.let { stringResource(R.string.until, momentText(it, host.now())) }, action = onBlock,
+            ) else null,
             catalog.feeds.firstOrNull { limitable && ownerOf(it.entry.pkg) == pkg }?.let { feed ->
                 val some = feed.entry.pkg in prefs.chosen.limited
                 MenuChoice(feed.name, value = stringResource(if (some) R.string.limited else R.string.no_limit)) { close(); onLimit(feed) }

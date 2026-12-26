@@ -135,7 +135,7 @@ fun DrawerPane(
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) keyboard?.hide() }
     }
 
-    val pullToClose = remember(panes, height) { PullToClose(panes, height) }
+    val pullToClose = remember(panes, height, list) { PullToClose(panes, height) { !list.canScrollBackward } }
     // Jump straight to the final keyboard size: one layout instead of one per animation frame.
     val bottom = with(density) {
         maxOf(WindowInsets.imeAnimationTarget.getBottom(this), WindowInsets.navigationBars.getBottom(this)).toDp()
@@ -158,7 +158,17 @@ fun DrawerPane(
             .readable(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = Grid.edge, end = Grid.edge, top = 36.dp, bottom = 10.dp)
+            Modifier.fillMaxWidth()
+                // The search box does not scroll, but pulling it down is just as clear a way home.
+                .draggable(
+                    rememberDraggableState {
+                        if (it > 0f) panes.enterFrom(Side.Bottom)
+                        panes.dragBy(-it / height)
+                    },
+                    Orientation.Vertical,
+                    onDragStopped = { panes.settle(-it / height) },
+                )
+                .padding(start = Grid.edge, end = Grid.edge, top = 36.dp, bottom = 10.dp)
                 .background(Ink.panel, RoundedCornerShape(14.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -259,9 +269,16 @@ private fun AppRow(
     }
 }
 
-/** At the top of the list, pulling further down closes it, tracking the finger both ways. */
-private class PullToClose(private val panes: PaneState, private val travel: Float) : NestedScrollConnection {
+/**
+ * Pulling down from the top of the list closes it, tracking the finger both ways. Only when the finger
+ * came down at the top: scrolling back up through the list must not throw the user out of it.
+ */
+private class PullToClose(private val panes: PaneState, private val travel: Float, private val atTop: () -> Boolean) : NestedScrollConnection {
+    /** Whether this gesture may close the list. Null between gestures. */
+    private var fromTop: Boolean? = null
+
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source == NestedScrollSource.UserInput && fromTop == null) fromTop = atTop()
         if (source != NestedScrollSource.UserInput || panes.progress >= 1f || available.y >= 0f) return Offset.Zero
         val before = panes.progress
         panes.dragBy(-available.y / travel)
@@ -269,13 +286,14 @@ private class PullToClose(private val panes: PaneState, private val travel: Floa
     }
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+        if (source != NestedScrollSource.UserInput || available.y <= 0f || fromTop != true) return Offset.Zero
         panes.enterFrom(Side.Bottom)
         panes.dragBy(-available.y / travel)
         return Offset(0f, available.y)
     }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
+        fromTop = null
         if (panes.progress >= 1f || panes.progress <= 0f) return Velocity.Zero
         panes.settle(-available.y / travel)
         return available

@@ -8,13 +8,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -237,6 +240,32 @@ fun SwitchRow(label: String, on: Boolean, edge: Dp = Grid.edge, height: Dp = Gri
     }
 }
 
+/** An app with a switch at its end. The name leads to everything that can be set for it alone. */
+@Composable
+fun AppSwitchRow(label: String, on: Boolean, note: String?, faint: Boolean, onOpen: () -> Unit, onChange: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).heightIn(min = Grid.line), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f).fillMaxHeight().quietClick(onClick = onOpen).padding(start = Grid.edge, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            Arrangement.Center,
+        ) {
+            Label(label, maxLines = 2, color = if (faint) Ink.dim else Ink.text)
+            if (note != null) Label(note, Modifier.padding(top = 4.dp), size = 14.sp, color = Ink.dim, maxLines = 2, lineHeight = 20.sp)
+        }
+        Box(
+            Modifier.fillMaxHeight().pressFade(source)
+                .toggleable(on, source, null, role = Role.Switch) {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    onChange()
+                }
+                .semantics { contentDescription = label }
+                .padding(start = 16.dp, end = Grid.edge),
+            Alignment.Center,
+        ) { Box(Modifier.alpha(if (faint) 0.5f else 1f)) { Toggle(on) } }
+    }
+}
+
 @Composable
 private fun Toggle(on: Boolean) {
     val t by animateFloatAsState(if (on) 1f else 0f, tween(160), label = "toggle")
@@ -256,38 +285,37 @@ private fun Toggle(on: Boolean) {
     }
 }
 
+class Choice(val name: String, val on: Boolean, val onClick: () -> Unit)
+
 /** All options in view in one frame, the chosen one lit. One tap, no cycling. */
 @Composable
-fun <T> Choices(
-    title: String?,
-    options: List<Pair<T, String>>,
-    selected: T,
-    modifier: Modifier = Modifier,
-    onSelect: (T) -> Unit,
-) {
+fun <T> Choices(title: String?, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) =
+    ChoiceRow(title, options.map { (value, name) -> Choice(name, value == selected) { onSelect(value) } })
+
+/** Never more than four, or it is no longer seen at a glance. */
+@Composable
+fun ChoiceRow(title: String?, choices: List<Choice>) {
     val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(14.dp)
-    Column(modifier.fillMaxWidth().padding(horizontal = Grid.edge, vertical = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Grid.edge, vertical = 10.dp)) {
         if (title != null) Label(title, Modifier.padding(bottom = 10.dp))
-        Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, Ink.line, shape).padding(3.dp)) {
-            options.chunked(if (options.size > 5) 4 else options.size).forEach { line -> Row(Modifier.fillMaxWidth()) {
-            line.forEach { (value, name) ->
-                val on = value == selected
+        Row(Modifier.fillMaxWidth().clip(shape).border(1.dp, Ink.line, shape).padding(3.dp)) {
+            choices.forEach { choice ->
+                val on = choice.on
                 val fill by animateColorAsState(if (on) Ink.line else Ink.line.copy(alpha = 0f), tween(140), label = "segment")
                 val ink by animateColorAsState(if (on) Ink.text else Ink.dim, tween(140), label = "segmentText")
                 Box(
                     Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(11.dp)).background(fill)
                         .selectable(on, role = Role.RadioButton) {
                             if (!on) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                            onSelect(value)
+                            choice.onClick()
                         }
                         .padding(horizontal = 4.dp),
                     Alignment.Center,
                 ) {
-                    FitLabel(name, size = Type.note, color = ink)
+                    FitLabel(choice.name, size = Type.note, color = ink)
                 }
             }
-            } }
         }
     }
 }
@@ -335,7 +363,7 @@ fun PickRow(label: String, chosen: Boolean, detail: String? = null, enabled: Boo
     ) {
         Column(Modifier.weight(1f)) {
             Label(label, color = ink)
-            if (detail != null) Label(detail, Modifier.padding(top = 2.dp), size = 14.sp, color = Ink.dim)
+            if (detail != null) Label(detail, Modifier.padding(top = 2.dp), size = 14.sp, color = Ink.dim, maxLines = 3, lineHeight = 20.sp)
         }
         if (chosen) Canvas(Modifier.padding(start = 16.dp).size(16.dp, 12.dp)) {
             val w = 2.dp.toPx()

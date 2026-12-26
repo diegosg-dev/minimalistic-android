@@ -13,11 +13,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import app.plain.core.Feed
 import app.plain.core.Prompt
 import app.plain.core.pastLimit
 import app.plain.core.waitFor
-import app.plain.service.ShortsService
+import app.plain.service.leaveInside
 import app.plain.ui.PauseScreen
 import app.plain.ui.PlainTheme
 import app.plain.ui.rememberHomeInfo
@@ -42,7 +41,7 @@ class PauseActivity : ComponentActivity() {
                         info = rememberHomeInfo(),
                         appName = model.catalog.collectAsState().value.nameFor(p.pkg),
                         prompt = p,
-                        waitSeconds = waitFor(p, use.extended),
+                        waitSeconds = waitFor(p, use.extended, prefs.rules),
                         use = use,
                         lastMinutes = prefs.lastMinutes[p.pkg],
                         onPick = { seconds ->
@@ -53,7 +52,8 @@ class PauseActivity : ComponentActivity() {
                             finish()
                         },
                         onClose = ::leave,
-                        leftToday = prefs.budgets[p.pkg]?.let { it - use.minutes },
+                        leftToday = prefs.rules.budget(p.pkg)?.let { it - use.minutes },
+                        longest = prefs.friction.longest,
                     )
                 }
             }
@@ -100,8 +100,9 @@ class PauseActivity : ComponentActivity() {
         val left = prompt
         if (isFinishing || left == null) return
         if (left !is Prompt.TimeUp) model.declined(left.pkg)
-        // Leaving the short videos leads back to the app they are in.
-        if (Feed.of(left.pkg) != null && ShortsService.leave()) {
+        // Leaving the short videos leads back to the app they are in. Whoever has only just come to a website goes
+        // back to where the link was, or stays in the browser: it was perhaps opened for something else.
+        if (leaveInside(left.pkg, home = left !is Prompt.Ask)) {
             visible = false
             return finish()
         }
@@ -113,6 +114,7 @@ class PauseActivity : ComponentActivity() {
         private const val PKG = "pkg"
         private const val KIND = "kind"
         private const val UNTIL = "until"
+        private const val FAR = "far"
 
         /** Whether the question is in front of everything else. */
         var visible = false
@@ -124,7 +126,8 @@ class PauseActivity : ComponentActivity() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                     .putExtra(PKG, prompt.pkg)
                     .putExtra(KIND, prompt.kind)
-                    .putExtra(UNTIL, (prompt as? Prompt.Closed)?.until ?: (prompt as? Prompt.Blocked)?.until ?: -1),
+                    .putExtra(UNTIL, (prompt as? Prompt.Closed)?.until ?: (prompt as? Prompt.Blocked)?.until ?: -1)
+                    .putExtra(FAR, (prompt as? Prompt.Closed)?.far ?: -1L),
             )
         }
 
@@ -142,7 +145,7 @@ class PauseActivity : ComponentActivity() {
                 "timeUp" -> Prompt.TimeUp(pkg)
                 "limit" -> Prompt.LimitUp(pkg)
                 "blocked" -> Prompt.Blocked(pkg, getIntExtra(UNTIL, -1).takeIf { it >= 0 })
-                "closed" -> Prompt.Closed(pkg, getIntExtra(UNTIL, -1).takeIf { it >= 0 })
+                "closed" -> Prompt.Closed(pkg, getIntExtra(UNTIL, -1).takeIf { it >= 0 }, getLongExtra(FAR, -1).takeIf { it >= 0 })
                 else -> Prompt.Ask(pkg)
             }
         }

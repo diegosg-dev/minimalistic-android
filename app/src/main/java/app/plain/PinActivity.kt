@@ -45,7 +45,7 @@ class PinActivity : ComponentActivity() {
             PlainTheme(prefs) {
                 Column(
                     Modifier.fillMaxSize().background(Ink.back).safeDrawingPadding().readable().padding(horizontal = Grid.edge, vertical = 16.dp),
-                    Arrangement.spacedBy(10.dp, androidx.compose.ui.Alignment.Bottom),
+                    Arrangement.spacedBy(10.dp, androidx.compose.ui.Alignment.CenterVertically),
                 ) {
                     Label((info.shortLabel ?: info.id).toString(), size = 32.sp, maxLines = 3, lineHeight = 40.sp)
                     model.catalog.collectAsState().value.forPackage(info.`package`)?.let {

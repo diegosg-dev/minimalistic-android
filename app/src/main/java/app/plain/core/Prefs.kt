@@ -20,8 +20,8 @@ data class Action(val act: Act = Act.None, val app: String? = null)
 enum class Trigger(val default: Act) {
     SwipeUp(Act.Search),
     SwipeDown(Act.Notifications),
-    SwipeLeft(Act.None),
-    SwipeRight(Act.Apps),
+    SwipeLeft(Act.Apps),
+    SwipeRight(Act.None),
     DoubleTap(Act.Lock),
     TapClock(Act.Clock),
     TapDate(Act.Calendar),
@@ -52,7 +52,11 @@ data class Prefs(
     val timed: Set<String> = emptySet(),
     val budgets: Map<String, Int> = emptyMap(),
     val block: Boolean = false,
+    val friction: Friction = Friction(),
+    val ownWait: Map<String, Int> = emptyMap(),
     val hours: List<Hours> = emptyList(),
+    val blockedUntil: Map<String, Long> = emptyMap(),
+    val autoClose: Boolean = false,
     val slowToLoosen: Boolean = false,
     /** Looser limits that were asked for and start at [wantedAt], in wall-clock time. */
     val wanted: Rules? = null,
@@ -62,6 +66,8 @@ data class Prefs(
     val lastMinutes: Map<String, Int> = emptyMap(),
     /** The apps to slow down once that is switched on. Null until the user changed what Plain picked. */
     val picked: Set<String>? = null,
+    /** A thin line at the top of an app that runs out with its time. */
+    val timeLine: Boolean = true,
 
     val statusBar: Boolean = false,
     /** Whether the whole app list comes with the keyboard, like search does. */
@@ -119,14 +125,15 @@ data class Prefs(
         if (id in hidden) copy(hidden = hidden - id)
         else copy(hidden = hidden + id, favourites = favourites - id)
 
-    val rules: Rules get() = Rules(timed, budgets, block, hours, slowToLoosen)
+    val rules: Rules get() = Rules(timed, budgets, block, friction, ownWait, hours, blockedUntil, autoClose, slowToLoosen)
 
     /** What settings show: the limits as the user last chose them, even if they have not started yet. */
     val chosen: Rules get() = wanted ?: rules
 
     /** Puts [r] in force as it is. Changes by the user go through [withRules]. */
     fun with(r: Rules): Prefs = copy(
-        timed = r.timed, budgets = r.budgets, block = r.block, hours = r.hours, slowToLoosen = r.slowToLoosen,
+        timed = r.timed, budgets = r.budgets, block = r.block, friction = r.friction, ownWait = r.ownWait, hours = r.hours,
+        blockedUntil = r.blockedUntil, autoClose = r.autoClose, slowToLoosen = r.slowToLoosen,
     )
 
     /**
@@ -134,20 +141,28 @@ data class Prefs(
      * later. The wait only starts over if this change loosens something new.
      */
     fun withRules(now: Long, change: (Rules) -> Rules): Prefs {
-        val next = change(chosen)
+        // A block that has ended is not something to lose.
+        val rules = rules.current(now)
+        val next = change(chosen.current(now)).current(now)
         if (!slowToLoosen) return with(next).copy(wanted = null, wantedAt = 0)
-        val strict = rules.strictestWith(next)
-        if (strict == next) return with(next).copy(wanted = null, wantedAt = 0)
-        val looserStill = wanted == null || wanted.strictestWith(next) != next
-        return with(strict).copy(wanted = next, wantedAt = if (looserStill) now + LOOSEN_WAIT_MS else wantedAt)
+        if (!rules.loosenedBy(next)) return with(next).copy(wanted = null, wantedAt = 0)
+        val looserStill = wanted == null || wanted.loosenedBy(next)
+        return with(rules.strictestWith(next)).copy(wanted = next, wantedAt = if (looserStill) now + LOOSEN_WAIT_MS else wantedAt)
     }
 
     /** Starts the looser limits once their time has come. The wait is never longer than a day, even if the clock was wrong. */
     fun settled(now: Long): Prefs = when {
-        wanted == null -> this
-        now >= wantedAt -> with(wanted).copy(wanted = null, wantedAt = 0)
-        else -> copy(wantedAt = minOf(wantedAt, now + LOOSEN_WAIT_MS))
+        wanted == null -> with(rules.current(now))
+        now >= wantedAt -> with(wanted.current(now)).copy(wanted = null, wantedAt = 0)
+        else -> with(rules.current(now)).copy(wantedAt = minOf(wantedAt, now + LOOSEN_WAIT_MS))
     }
+
+    /** Everything that was chosen for [from], now under the name [to]. */
+    fun moved(from: String, to: String): Prefs = with(rules.moved(from, to)).copy(
+        wanted = wanted?.moved(from, to),
+        picked = picked?.let { if (from in it) it - from + to else it },
+        lastMinutes = lastMinutes[from]?.let { lastMinutes - from + (to to it) } ?: lastMinutes,
+    )
 
     /**
      * What came from a file, made safe to use. Home is what everything else on the phone is reached from,

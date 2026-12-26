@@ -31,9 +31,11 @@ import app.plain.core.Review
 import app.plain.core.Rules
 import app.plain.core.SavedSessions
 import app.plain.core.SessionTracker
+import app.plain.core.Site
 import app.plain.core.Spent
 import app.plain.core.UsageLog
 import app.plain.core.buildCatalog
+import app.plain.core.ownerOf
 import app.plain.core.review
 import java.io.File
 import java.time.LocalDate
@@ -143,6 +145,8 @@ class LauncherModel(
                 entries = fresh
                 appsFile.save(fresh)
                 _catalog.value = build()
+                // Limits from before the site was known.
+                for (app in fresh) if (app.site != null) update { it.moved(app.pkg, app.place) }
             }
         }
         refresh()
@@ -179,7 +183,15 @@ class LauncherModel(
         if (new.favourites != old.favourites || new.folders != old.folders || new.renamed != old.renamed || new.hidden != old.hidden) {
             _catalog.value = build()
         }
-        if (new.rules != old.rules) onLimitsChanged()
+        if (new.rules != old.rules) {
+            // Time that was given before does not hold against a new block.
+            val shut = new.blockedUntil.filter { (place, until) -> until > (old.blockedUntil[place] ?: 0) }.keys
+            if (shut.isNotEmpty()) {
+                shut.forEach(sessions::stop)
+                sessionsFile.save(SavedSessions(boot, sessions.snapshot))
+            }
+            onLimitsChanged()
+        }
     }
 
     fun changeRules(change: (Rules) -> Rules) = update { it.withRules(wallNow(), change) }
@@ -188,6 +200,30 @@ class LauncherModel(
     fun catchUp() {
         update { it.settled(wallNow()) }
     }
+
+    // ---- Websites that a browser installed as apps ----
+
+    private var webApp: String? = null
+
+    fun isWebApp(pkg: String): Boolean = entries.any { it.pkg == pkg && it.isWebApp }
+
+    /** Android shows such an app for a moment before its browser takes over. */
+    fun cameToFront(pkg: String) {
+        if (isWebApp(pkg)) webApp = pkg
+    }
+
+    /** Which one the browser is showing: the last that was opened, or the only one there is. */
+    fun webAppInFront(): String? = webApp?.takeIf(::isWebApp) ?: entries.filter { it.isWebApp }.map { it.pkg }.distinct().singleOrNull()
+
+    /** What limits know [pkg] by. */
+    fun placeOf(pkg: String): String = entries.firstOrNull { it.pkg == pkg && it.shortcut == null }?.place ?: pkg
+
+    /** The site of a web app, which it says itself. One that is only a part of a site stays an app of its own. */
+    private fun siteOf(pkg: String): String? = runCatching {
+        val said = context.packageManager.getApplicationInfo(pkg, PackageManager.GET_META_DATA).metaData
+        val scope = Uri.parse(said.getString("org.chromium.webapk.shell_apk.scope"))
+        if (scope.path.orEmpty().trim('/').isEmpty()) Site.host(scope.host) else null
+    }.getOrNull()
 
     // ---- Limits ----
 
@@ -206,9 +242,9 @@ class LauncherModel(
     /** Whether a player of [pkg] may no longer run, not even over other apps. */
     fun isOver(pkg: String): Boolean = sessions.isOver(pkg, SystemClock.elapsedRealtime(), limits())
 
-    fun onFront(pkg: String?, paused: Boolean = false) {
+    fun onFront(pkg: String?, paused: Boolean = false, owner: String? = pkg?.let(::ownerOf)) {
         val counted = pkg?.takeIf { it != context.packageName }
-        saveUsage(usage.onFront(counted, SystemClock.elapsedRealtime(), today(), paused, sinceMidnight()))
+        saveUsage(usage.onFront(counted, SystemClock.elapsedRealtime(), today(), paused, sinceMidnight(), owner))
     }
 
     fun settleUsage() = saveUsage(usage.settle(SystemClock.elapsedRealtime(), today(), sinceMidnight()))
@@ -226,7 +262,7 @@ class LauncherModel(
 
     fun clearUsage() {
         // Today's count is what daily limits rest on, so clearing it would be a way around them.
-        usage.clear(keepToday = _prefs.value.slowToLoosen && _prefs.value.budgets.isNotEmpty())
+        usage.clear(keepToday = _prefs.value.slowToLoosen && _prefs.value.rules.hasBudgets)
         saveUsage(true)
     }
 
@@ -268,7 +304,7 @@ class LauncherModel(
                         system = it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0,
                         work = work,
                         twin = twin,
-                    )
+                    ).let { app -> if (app.isWebApp && profile == me) app.copy(site = siteOf(app.pkg)) else app }
                 } + pinned(profile, serial, work).map { it.copy(twin = twin) }
         }.distinctBy { it.id }
     } catch (e: RuntimeException) {
@@ -324,6 +360,7 @@ class LauncherModel(
     }
 
     fun launch(app: AppEntry, bounds: Rect? = null): Boolean = attempt {
+        cameToFront(app.pkg)
         if (app.shortcut != null) launcherApps.startShortcut(app.pkg, app.shortcut, bounds, null, app.handle())
         else launcherApps.startMainActivity(ComponentName(app.pkg, app.cls), app.handle(), bounds, null)
     }

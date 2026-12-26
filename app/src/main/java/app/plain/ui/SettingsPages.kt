@@ -39,25 +39,45 @@ fun SettingsPage(
     prefs: Prefs,
     catalog: Catalog,
     accessEnabled: Boolean,
-    update: Update,
+    quietAllowed: Boolean,
+    /** Milliseconds today, or null while nothing is counted. */
+    screenTime: Long?,
     open: (SettingsTarget) -> Unit,
     onBack: () -> Unit,
 ) = ScrollPage(stringResource(R.string.settings), onBack) {
-    NavRow(stringResource(R.string.gestures)) { open(SettingsTarget.Gestures) }
+    val rules = prefs.chosen
+    if (rules.limited.isNotEmpty() && !accessEnabled) NavRow(stringResource(R.string.limits_off), note = stringResource(R.string.limits_off_hint)) { open(SettingsTarget.Access) }
+
+    Section(stringResource(R.string.section_time))
+    NavRow(stringResource(R.string.screen_time), screenTime?.let { stringResource(R.string.time_today, duration(it)) }, stringResource(R.string.screen_time_note)) { open(SettingsTarget.Today) }
+    NavRow(
+        stringResource(R.string.slow_down),
+        if (rules.timed.isEmpty()) stringResource(R.string.off) else levelName(rules.level),
+        stringResource(R.string.slow_row_note),
+    ) { open(SettingsTarget.Slow) }
+    NavRow(
+        stringResource(R.string.daily_limits),
+        // Those that come with a level count too: they hold just the same.
+        countOrNone((rules.budgets.keys + rules.timed).count { rules.budget(it) != null }), stringResource(R.string.daily_limits_row),
+    ) { open(SettingsTarget.Limits) }
+    NavRow(stringResource(R.string.closed_hours), when {
+        rules.hours.isNotEmpty() -> rules.hours.size.toString()
+        prefs.blockedUntil.isNotEmpty() -> countOrNone(prefs.blockedUntil.size)
+        else -> stringResource(R.string.off)
+    }, stringResource(R.string.closed_hours_row)) { open(SettingsTarget.Hours) }
+    NavRow(
+        stringResource(R.string.quiet),
+        if (prefs.quiet.on && quietAllowed) pluralStringResource(R.plurals.deliveries_a_day, prefs.quiet.times.size, prefs.quiet.times.size)
+        else stringResource(R.string.off),
+        stringResource(R.string.quiet_row_note),
+    ) { open(SettingsTarget.Quiet) }
+
+    Section(stringResource(R.string.section_home))
     NavRow(
         stringResource(R.string.home_apps), stringResource(R.string.count_of, prefs.favourites.count { catalog.find(it) != null }, Prefs.MAX_FAVOURITES),
     ) { open(SettingsTarget.HomeApps) }
-    SwitchRow(stringResource(R.string.status_bar), prefs.statusBar) { on -> update { it.copy(statusBar = on) } }
-
-    SwitchRow(stringResource(R.string.vibration), prefs.haptics) { on -> update { it.copy(haptics = on) } }
-
-    Section(stringResource(R.string.section_time))
-    if (prefs.chosen.limited.isNotEmpty() && !accessEnabled) NavRow(stringResource(R.string.limits_off), note = stringResource(R.string.limits_off_hint)) { open(SettingsTarget.Access) }
-    val slowed = prefs.chosen.timed.size
-    NavRow(stringResource(R.string.slow_down), if (slowed == 0) stringResource(R.string.off) else countOrNone(slowed)) { open(SettingsTarget.Slow) }
-    NavRow(stringResource(R.string.time_a_day), countOrNone(prefs.chosen.budgets.size)) { open(SettingsTarget.Limits) }
-    NavRow(stringResource(R.string.closed_hours), prefs.chosen.hours.size.let { if (it == 0) stringResource(R.string.off) else it.toString() }) { open(SettingsTarget.Hours) }
-    NavRow(stringResource(R.string.today)) { open(SettingsTarget.Today) }
+    NavRow(stringResource(R.string.gestures)) { open(SettingsTarget.Gestures) }
+    NavRow(stringResource(R.string.hidden_apps), countOrNone(catalog.hidden.size)) { open(SettingsTarget.Hidden) }
 
     Hairline(Modifier.padding(horizontal = Grid.edge, vertical = 10.dp))
     NavRow(stringResource(R.string.more_settings)) { open(SettingsTarget.More) }
@@ -66,21 +86,15 @@ fun SettingsPage(
 @Composable
 fun MoreSettingsPage(
     prefs: Prefs,
-    catalog: Catalog,
     accessEnabled: Boolean,
-    quietAllowed: Boolean,
+    update: Update,
     open: (SettingsTarget) -> Unit,
     onBack: () -> Unit,
 ) = ScrollPage(stringResource(R.string.more_settings), onBack) {
-    Section(stringResource(R.string.section_notifications))
-    NavRow(
-        stringResource(R.string.quiet),
-        if (prefs.quiet.on && quietAllowed) pluralStringResource(R.plurals.deliveries_a_day, prefs.quiet.times.size, prefs.quiet.times.size)
-        else stringResource(R.string.off),
-    ) { open(SettingsTarget.Quiet) }
+    SwitchRow(stringResource(R.string.status_bar), prefs.statusBar) { on -> update { it.copy(statusBar = on) } }
+    SwitchRow(stringResource(R.string.vibration), prefs.haptics) { on -> update { it.copy(haptics = on) } }
 
     Section(stringResource(R.string.section_phone))
-    NavRow(stringResource(R.string.hidden_apps), countOrNone(catalog.hidden.size)) { open(SettingsTarget.Hidden) }
     NavRow(stringResource(R.string.permissions), note = if (accessEnabled) null else stringResource(R.string.access_needed)) {
         open(SettingsTarget.Permissions)
     }
@@ -90,7 +104,7 @@ fun MoreSettingsPage(
     NavRow(stringResource(R.string.about), BuildConfig.VERSION_NAME) { open(SettingsTarget.About) }
 }
 
-enum class SettingsTarget { Gestures, HomeApps, Slow, SlowApps, Limits, Hours, More, Today, Week, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
+enum class SettingsTarget { Gestures, HomeApps, Slow, SlowApps, Tune, Limits, Hours, More, Today, Week, Quiet, QuietApps, Inbox, Hidden, DefaultHome, Access, Permissions, Phone, Backup, Report, About }
 
 @Composable
 private fun countOrNone(n: Int) =
@@ -132,7 +146,7 @@ fun actionName(action: Action, appName: (String) -> String?): String = when (act
     Act.Camera -> stringResource(R.string.camera)
     Act.Torch -> stringResource(R.string.act_torch)
     Act.Inbox -> stringResource(R.string.held_now)
-    Act.Today -> stringResource(R.string.today)
+    Act.Today -> stringResource(R.string.screen_time)
     Act.Battery -> stringResource(R.string.sys_battery)
     Act.Google -> stringResource(R.string.act_google)
 }
@@ -265,18 +279,22 @@ fun AccessPage(protected: Boolean, onOpen: () -> Unit, onAppInfo: () -> Unit, on
         NavRow(stringResource(R.string.app_info), onClick = onAppInfo)
     }
 
-/** For the one access that looks inside other apps, so it says exactly which and at what. */
+/** For an access that looks inside other apps, so it says exactly which and at what. */
 @Composable
-fun ShortsAccessPage(onOpen: () -> Unit, onAppInfo: () -> Unit, onBack: () -> Unit) =
-    ScrollPage(stringResource(R.string.shorts_title), onBack) {
+fun InsidePage(title: Int, body: Int, onOpen: () -> Unit, onAppInfo: () -> Unit, onBack: () -> Unit) =
+    ScrollPage(stringResource(title), onBack) {
         Label(
-            stringResource(R.string.shorts_body), Modifier.padding(horizontal = Grid.edge, vertical = 8.dp), maxLines = 40, lineHeight = 26.sp,
+            stringResource(body), Modifier.padding(horizontal = Grid.edge, vertical = 8.dp), maxLines = 40, lineHeight = 26.sp,
         )
         PillButton(stringResource(R.string.access_open), Modifier.fillMaxWidth().padding(horizontal = Grid.edge).padding(top = 20.dp), onClick = onOpen)
         OutlineButton(stringResource(R.string.not_now), Modifier.fillMaxWidth().padding(horizontal = Grid.edge, vertical = 10.dp), onClick = onBack)
         Note(stringResource(R.string.access_restricted))
         NavRow(stringResource(R.string.app_info), onClick = onAppInfo)
     }
+
+@Composable
+fun ShortsAccessPage(onOpen: () -> Unit, onAppInfo: () -> Unit, onBack: () -> Unit) =
+    InsidePage(R.string.shorts_title, R.string.shorts_body, onOpen, onAppInfo, onBack)
 
 @Composable
 fun AboutPage(onBack: () -> Unit) = ScrollPage(stringResource(R.string.about), onBack) {

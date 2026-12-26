@@ -71,7 +71,7 @@ class ScreenshotTest {
     @Test fun firstApps() { host.update { Prefs() }; start(); tap("Choose your apps"); tap("Calendar"); tap("Clock"); shot("first-apps") }
     private fun browse() {
         start()
-        compose.onRoot().performTouchInput { swipe(Offset(width * .15f, height * .5f), Offset(width * .85f, height * .5f), 120) }
+        compose.onRoot().performTouchInput { swipe(Offset(width * .85f, height * .5f), Offset(width * .15f, height * .5f), 120) }
         compose.waitForIdle()
     }
     @Test fun list() { browse(); shot("list") }
@@ -144,7 +144,7 @@ class ScreenshotTest {
     @Test fun gestures() { start(); settings(); tap("Gestures"); shot("gestures") }
     @Test fun action() { start(); settings(); tap("Gestures"); tap("Swipe up"); shot("action") }
     @Test fun access() { host.access = false; open("Permissions", "Accessibility access"); shot("access") }
-    @Test fun slowDown() { host.withYouTube(); open("Slow down"); shot("slow-down-off"); tap("Wait before opening"); shot("slow-down") }
+    @Test fun slowDown() { host.withYouTube(); open("Distracting apps"); shot("slow-down-off"); tap("Medium"); shot("slow-down"); tap("Custom"); shot("fine-tune") }
     @Test fun sunday() {
         host.history = twoWeeks(); host.sunday = true
         start(christmas.copy(weekday = "Sunday", monthDay = "27 December")); shot("home-sunday")
@@ -160,7 +160,7 @@ class ScreenshotTest {
     private val minute = 60_000L
     private fun open(target: String, inside: String? = null) {
         start(); settings()
-        if (target !in listOf("Slow down", "Time a day", "Closed hours", "Today")) tap("More settings")
+        if (target !in listOf("Distracting apps", "Daily limits", "Blocked hours", "Screen time", "Grouped notifications")) tap("More settings")
         compose.onNodeWithText(target).performScrollTo().performClick(); compose.waitForIdle()
         if (inside != null) tap(inside)
     }
@@ -171,20 +171,42 @@ class ScreenshotTest {
             Hours("b", Hours.WEEKDAYS, 9 * 60, 17 * 60, setOf(entry("Reddit").pkg)),
         ))
     }
-    @Test fun closedHours() { hours(); open("Closed hours"); shot("closed-hours"); tap("9:00 AM – 5:00 PM"); shot("closed-hours-edit") }
+    @Test fun closedHours() { hours(); open("Blocked hours"); shot("closed-hours"); tap("9:00 AM – 5:00 PM"); shot("closed-hours-edit") }
+    @Test fun blockNow() {
+        start(); hold("Spotify"); tap("Block for…"); shot("block")
+        tap("Custom"); shot("block-custom"); tap("Block for 8 h"); hold("Spotify"); tap("Block for…"); shot("block-over")
+    }
+    @Test fun blockedNow() {
+        hours()
+        host.update { p -> p.copy(hours = p.hours.map { if (it.key == "b") it.copy(name = "Work") else it }, blockedUntil = mapOf(entry("Instagram").pkg to host.now + 50 * 60 * minute)) }
+        open("Blocked hours"); shot("blocked-now")
+    }
+    @Test fun websites() {
+        host.sites = false
+        host.update { it.copy(timed = setOf("web:x.com", entry("Reddit").pkg)) }
+        open("Distracting apps"); shot("websites")
+        compose.onNodeWithText("Add a website").performScrollTo(); tap("Add a website"); shot("website-add")
+    }
+    @Test fun websiteCard() {
+        host.sites = true; open("Distracting apps")
+        compose.onNodeWithText("Add a website").performScrollTo(); tap("Add a website"); tap("x.com"); tap("30 s"); shot("website-card")
+        tap("Block for…"); tap("Block for 1 h"); compose.onNodeWithText("Add a website").performScrollTo(); shot("website-blocked")
+    }
+    @Test fun websitesAccess() { host.sites = false; open("Permissions"); compose.onNodeWithText("Websites in browser tabs").performScrollTo(); tap("Websites in browser tabs"); shot("websites-access") }
+    @Test fun closedForDays() { pause(Prompt.Closed("ig", 600, System.currentTimeMillis() + 400L * 24 * 60 * minute)); compose.onNodeWithText("Blocked until", substring = true).assertExists() }
     @Test fun closed() { pause(Prompt.Closed("ig", 7 * 60)); shot("closed") }
     @Test fun blocked() { pause(Prompt.Blocked("ig", 15 * 60)); shot("blocked") }
     @Test fun waited() { pause(Prompt.Ask("ig"), wait = 1); compose.mainClock.advanceTimeBy(2000); shot("wait-over") }
     @Test fun shortVideos() {
         host.withYouTube()
         host.update { it.copy(budgets = mapOf("com.google.android.youtube#short" to 10)) }
-        open("Time a day"); shot("limits-shorts")
+        open("Daily limits"); shot("limits-shorts")
         tap("YouTube Shorts"); shot("limit-form-shorts")
     }
     @Test fun shortsAccess() { host.shorts = false; open("Permissions", "Short videos"); shot("shorts-access") }
     @Test fun limits() {
         host.update { it.copy(timed = setOf(entry("Instagram").pkg), budgets = mapOf(entry("Instagram").pkg to 30, entry("YouTube").pkg to 60)) }
-        open("Time a day"); shot("limits")
+        open("Daily limits"); shot("limits")
         tap("Instagram"); shot("limit-form")
     }
     @Test fun today() {
@@ -192,9 +214,9 @@ class ScreenshotTest {
             Day("2026-12-25", mapOf("p.instagram" to AppDay(6, 24 * minute, 3), "p.whatsapp" to AppDay(21, 41 * minute), "p.youtube" to AppDay(1, 18 * minute))),
             (12..24).map { Day("2026-12-$it", mapOf("p.whatsapp" to AppDay(9, (60L + it * 7 % 50) * minute, 1))) },
         )
-        open("Today"); shot("today")
+        open("Screen time"); shot("today")
     }
-    @Test fun quiet() { host.update { it.copy(quiet = Quiet(on = true)) }; open("Quiet deliveries"); shot("quiet") }
+    @Test fun quiet() { host.update { it.copy(quiet = Quiet(on = true)) }; open("Grouped notifications"); shot("quiet") }
     @Test @Config(qualifiers = "w900dp-h600dp-xhdpi") fun wideHome() { start(); shot("wide-home") }
     @Test @Config(qualifiers = "w900dp-h600dp-xhdpi") fun wideAsk() {
         host.update { it.copy(timed = setOf(entry("Spotify").pkg)) }

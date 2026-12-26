@@ -2,7 +2,6 @@ package app.plain.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -10,15 +9,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -55,7 +48,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +58,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -74,13 +65,11 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.plain.R
 import app.plain.core.AppItem
 import app.plain.core.Spent
-import kotlin.math.roundToInt
-import kotlinx.coroutines.launch
 
 class MenuChoice(val label: String, val enabled: Boolean = true, val value: String? = null, val onClick: () -> Unit)
 
@@ -90,31 +79,16 @@ class MenuChoice(val label: String, val enabled: Boolean = true, val value: Stri
 fun Modifier.cardMargins(): Modifier =
     windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility).navigationBarsPadding().imePadding().padding(12.dp)
 
-/** The one container for everything that comes up over a page: menus, renaming, time prompts. */
-@Composable
-fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(26.dp)
-    val scroll = rememberScrollState()
-    Column(
-        modifier.widthIn(max = 420.dp).fillMaxWidth().clip(shape).background(Ink.panel).border(1.dp, Ink.line, shape)
-            // Taps between rows must not fall through.
-            .pointerInput(Unit) { detectTapGestures { } }
-            .animateContentSize(spring(Spring.DampingRatioNoBouncy, 700f))
-            // Only scrolls when it must; otherwise a drag moves the card itself.
-            .verticalScroll(scroll, enabled = scroll.maxValue > 0),
-        content = content,
-    )
-}
-
 /** How far everything behind a question goes out of focus. Phones before Android 12 only dim it. */
 val SOFT = 14.dp
 
-/** The card that asks before an app opens, or says that its time is up. In the middle, where the app would have been. */
+/** The one container for everything that comes up over a page: questions, menus, renaming, blocking. */
 @Composable
-fun PromptFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     Column(
         modifier.padding(horizontal = 8.dp).widthIn(max = 400.dp).fillMaxWidth().clip(RoundedCornerShape(34.dp)).background(Ink.card)
+            // Taps between rows must not fall through.
             .pointerInput(Unit) { detectTapGestures { } }
             .animateContentSize(spring(Spring.DampingRatioNoBouncy, 500f))
             .verticalScroll(scroll, enabled = scroll.maxValue > 0),
@@ -122,11 +96,15 @@ fun PromptFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.
     )
 }
 
-/** Shows [content] in the middle of the screen, over whatever is there. A tap beside it is the same as leaving. */
+/**
+ * A card in the middle of the screen, over whatever is there. Nothing comes up from the bottom.
+ * A tap beside it is the same as leaving. Keeps its last content while it goes.
+ */
 @Composable
-fun <T : Any> Question(value: T?, onDismiss: () -> Unit, content: @Composable (T) -> Unit) {
+fun <T : Any> CenterCard(value: T?, onDismiss: () -> Unit, content: @Composable (T) -> Unit) {
     var last by remember { mutableStateOf(value) }
     if (value != null) last = value
+    // A tap while the card is already leaving must not close what is under it.
     val dismiss by rememberUpdatedState { if (value != null) onDismiss() }
     AnimatedVisibility(value != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
         Box(
@@ -141,50 +119,7 @@ fun <T : Any> Question(value: T?, onDismiss: () -> Unit, content: @Composable (T
             enter = fadeIn(tween(200)) + scaleIn(spring(Spring.DampingRatioNoBouncy, 400f), 0.94f),
             exit = fadeOut(tween(130)) + scaleOut(tween(160), 0.97f),
         ) {
-            PromptFrame(Modifier.cardMargins()) { last?.let { key(it) { content(it) } } }
-        }
-    }
-}
-
-/** A card over the dimmed page, within reach of the thumb. Keeps its last content while leaving. */
-@Composable
-fun <T : Any> Sheet(value: T?, onDismiss: () -> Unit, content: @Composable (T) -> Unit) {
-    var last by remember { mutableStateOf(value) }
-    if (value != null) last = value
-    val scope = rememberCoroutineScope()
-    val pull = remember { Animatable(0f) }
-    LaunchedEffect(value != null) { if (value != null) pull.snapTo(0f) }
-    // A tap while the card is already leaving must not close what is under it.
-    val dismiss by rememberUpdatedState { if (value != null) onDismiss() }
-    val far = with(LocalDensity.current) { 70.dp.toPx() }
-
-    AnimatedVisibility(value != null, enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) {
-        Box(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
-                .clickable(null, null, onClick = { dismiss() })
-                .clearAndSetSemantics { },
-        )
-    }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        AnimatedVisibility(
-            value != null,
-            enter = fadeIn(tween(140)) + slideInVertically(spring(Spring.DampingRatioNoBouncy, 600f)) { it / 4 },
-            exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 6 },
-        ) {
-            CardFrame(
-                Modifier.cardMargins()
-                    .offset { IntOffset(0, pull.value.roundToInt()) }
-                    .draggable(
-                        rememberDraggableState { d -> scope.launch { pull.snapTo((pull.value + d).coerceAtLeast(0f)) } },
-                        Orientation.Vertical,
-                        onDragStopped = { v ->
-                            if (pull.value > far || v > 1200f) dismiss()
-                            else scope.launch { pull.animateTo(0f, spring(Spring.DampingRatioNoBouncy, 500f)) }
-                        },
-                    ),
-            ) {
-                last?.let { key(it) { content(it) } }
-            }
+            CardFrame(Modifier.cardMargins()) { last?.let { key(it) { content(it) } } }
         }
     }
 }
@@ -242,7 +177,7 @@ private fun MenuRow(choice: MenuChoice) {
 
 /** An empty field shows the [original] name, and saving it brings that name back. */
 @Composable
-fun RenameForm(title: String, name: String, original: String, onSave: (String) -> Unit) {
+fun RenameForm(title: String, name: String, original: String, done: String = stringResource(R.string.save), keyboard: KeyboardType = KeyboardType.Text, onSave: (String) -> Unit) {
     val field = rememberTextFieldState(name)
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -256,7 +191,7 @@ fun RenameForm(title: String, name: String, original: String, onSave: (String) -
                 lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = textStyle(Type.title),
                 cursorBrush = SolidColor(ink),
-                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                keyboardOptions = KeyboardOptions(if (keyboard == KeyboardType.Uri) KeyboardCapitalization.None else KeyboardCapitalization.Sentences, keyboardType = keyboard, imeAction = ImeAction.Done),
                 onKeyboardAction = { onSave(field.text.toString()) },
                 modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = label },
                 decorator = { inner ->
@@ -273,6 +208,6 @@ fun RenameForm(title: String, name: String, original: String, onSave: (String) -
             ) { CloseIcon(stringResource(R.string.clear), Ink.dim) }
         }
         Hairline(color = Ink.dim)
-        PillButton(stringResource(R.string.save), Modifier.fillMaxWidth().padding(top = 20.dp)) { onSave(field.text.toString()) }
+        PillButton(done, Modifier.fillMaxWidth().padding(top = 20.dp)) { onSave(field.text.toString()) }
     }
 }

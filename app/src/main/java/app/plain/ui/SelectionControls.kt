@@ -56,8 +56,9 @@ private const val DAY = 24 * 60
 
 /** Choosing several apps, by whatever [chosen] says. */
 @Composable
-fun PickAppsPage(title: String, note: String?, apps: List<AppItem>, chosen: (AppItem) -> Boolean, room: Boolean, onToggle: (AppItem) -> Unit, onBack: () -> Unit) =
+fun PickAppsPage(title: String, note: String?, apps: List<AppItem>, chosen: (AppItem) -> Boolean, room: Boolean, onToggle: (AppItem) -> Unit, onBack: () -> Unit, extra: Pair<String, () -> Unit>? = null) =
     ListPage(title, onBack, note) {
+        if (extra != null) item(key = "extra") { ActionRow(extra.first, onClick = extra.second) }
         items(apps, key = { it.id }) { app ->
             val on = chosen(app)
             PickRow(app.name, on, enabled = on || room) { onToggle(app) }

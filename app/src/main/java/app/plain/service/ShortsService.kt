@@ -1,15 +1,9 @@
 package app.plain.service
 
-import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Rect
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import app.plain.core.Feed
 
@@ -18,33 +12,15 @@ import app.plain.core.Feed
  * to look inside a window and [PlainService] must stay unable to. It is only told about the apps in
  * [Feed], only asks whether their player is there, and never reads any text.
  */
-class ShortsService : AccessibilityService() {
-    private val handler = Handler(Looper.getMainLooper())
-
+class ShortsService : InsideService() {
     override fun onServiceConnected() {
         current = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (Feed.inApp(event.packageName?.toString()) == null) return
-        // Looking makes the app search its whole window, and a playing video changes that several times a second.
-        val wait = lookedAt + LOOK_GAP_MS - SystemClock.uptimeMillis()
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || wait <= 0) look()
-        else {
-            handler.removeCallbacks(looking)
-            handler.postDelayed(looking, wait)
-        }
-    }
+    override fun watches(pkg: String?) = Feed.inApp(pkg) != null
 
-    private val looking = Runnable(::look)
-    private var lookedAt = -LOOK_GAP_MS
-
-    private fun look() {
-        handler.removeCallbacks(looking)
-        lookedAt = SystemClock.uptimeMillis()
-        val root = rootInActiveWindow ?: return
-        // Something else is in front, such as Plain's own question: nothing to learn here.
-        val feed = Feed.inApp(root.packageName?.toString()) ?: return
+    override fun lookInto(root: AccessibilityNodeInfo, pkg: String) {
+        val feed = Feed.inApp(pkg) ?: return
         show(if (feed.views.any { root.hasPlayer("${feed.pkg}:id/$it") }) feed else null)
     }
 
@@ -69,24 +45,11 @@ class ShortsService : AccessibilityService() {
                 showing = null
             }
             leaving = false
-            PlainService.feedChanged()
+            PlainService.lookAgain()
         }, 1_400)
     }
 
-    override fun onInterrupt() = Unit
-
-    override fun onUnbind(intent: Intent?): Boolean {
-        shutDown()
-        return super.onUnbind(intent)
-    }
-
-    override fun onDestroy() {
-        shutDown()
-        super.onDestroy()
-    }
-
-    private fun shutDown() {
-        handler.removeCallbacksAndMessages(null)
+    override fun disconnected() {
         if (current !== this) return
         current = null
         leaving = false
@@ -94,8 +57,6 @@ class ShortsService : AccessibilityService() {
     }
 
     companion object {
-        private const val LOOK_GAP_MS = 1_000L
-
         private var current: ShortsService? = null
         private var showing: Feed? = null
 
@@ -106,7 +67,7 @@ class ShortsService : AccessibilityService() {
         internal fun show(feed: Feed?) {
             if (feed == showing) return
             showing = feed
-            PlainService.feedChanged()
+            PlainService.lookAgain()
         }
 
         /** What time in [pkg] counts for right now: its short videos, or the app itself. */

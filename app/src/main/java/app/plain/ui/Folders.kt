@@ -50,10 +50,11 @@ fun FolderCard(folder: AppItem, onOpen: (AppItem) -> Unit, onOptions: (AppItem) 
 }
 
 @Composable
-fun FolderMenu(folder: AppItem, onChoose: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit) {
+fun FolderMenu(folder: AppItem, onChoose: () -> Unit, onBlock: (() -> Unit)?, onRename: () -> Unit, onRemove: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         CardTitle(folder.name, Modifier.padding(horizontal = Grid.edge).padding(top = 22.dp, bottom = 8.dp))
         MenuRow(stringResource(R.string.choose_apps), onClick = onChoose)
+        if (onBlock != null) MenuRow(stringResource(R.string.block_for), onClick = onBlock)
         MenuRow(stringResource(R.string.rename), onClick = onRename)
         MenuRow(stringResource(R.string.remove_folder), onClick = onRemove)
     }

@@ -20,6 +20,14 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.core.app.NotificationCompat
 import app.plain.core.Arrival
 import app.plain.core.Feed
+import android.view.accessibility.AccessibilityNodeInfo
+import app.plain.core.AppEntry
+import app.plain.core.Browser
+import app.plain.core.Site
+import app.plain.data.LauncherModel
+import app.plain.service.SiteService
+import app.plain.service.leaveInside
+import app.plain.service.leavingInside
 import app.plain.core.Quiet
 import app.plain.core.Verdict
 import app.plain.service.PlainService
@@ -254,6 +262,275 @@ class ServiceTest {
         assertNull(shown())
     }
 
+    private val chrome = "com.android.chrome"
+    private val x = Site.key("x.com")
+
+    private fun withSites(test: (SiteService) -> Unit) {
+        val sites = Robolectric.buildService(SiteService::class.java).create()
+        AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(sites.get())
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(chrome, "$chrome.Main"))
+        try { test(sites.get()) } finally { sites.destroy() }
+    }
+
+    @Test fun searchingInTheBrowserIsNotTheWebsiteThatWasLeftOpenInIt() = withSites {
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(chrome, SiteService.SEARCH_PAGE))
+        app.model.changeRules { it.toggledTimed(x) }
+        window(chrome); SiteService.show(chrome, x)
+        assertEquals(x, shown()?.getStringExtra("pkg"))
+        window("com.bank")
+        window(chrome, SiteService.SEARCH_PAGE)
+        assertNull(shown())
+        // Back in the tab, it is found again.
+        window(chrome); SiteService.show(chrome, x)
+        assertEquals(x, shown()?.getStringExtra("pkg"))
+    }
+
+    @Test fun aWebsiteInATabIsPausedAndTheRestOfTheBrowserIsNot() = withSites { service ->
+        app.model.changeRules { it.toggledTimed(x) }
+        window(chrome)
+        assertNull(shown())
+        SiteService.show(chrome, x)
+        assertEquals(x, shown()?.getStringExtra("pkg"))
+        app.model.startSession(x, 300)
+        pass(3)
+        SiteService.show(chrome, null)
+        pass(10)
+        assertNull("time is up, but on another page", shown())
+        SiteService.show(chrome, x)
+        assertEquals(x, shown()?.getStringExtra("pkg"))
+        assertEquals(3, app.model.usage.of(x).minutes)
+
+        // Leaving empties the tab and goes home, or the browser could not be used for anything else.
+        assertTrue(leaveInside(x))
+        assertTrue(leavingInside)
+        val blank = shown()
+        assertEquals(chrome, blank?.`package`)
+        assertEquals("about:blank", blank?.dataString)
+        pass(1)
+        assertFalse(leavingInside)
+        assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_HOME), shadowOf(service).globalActionsPerformed)
+        assertNull(SiteService.keyFor(chrome))
+        assertFalse(leaveInside(x))
+        window(chrome)
+        assertNull(shown())
+    }
+
+    @Test fun aTabLeftOpenOnAWebsiteDoesNotHoldTheBrowser() = withSites { service ->
+        app.model.changeRules { it.toggledTimed(x) }
+        window(chrome); SiteService.show(chrome, x); shown()
+        app.model.startSession(x, 300)
+        pass(1)
+        window(app.packageName, MainActivity::class.java.name)
+        pass(5)
+        window(chrome)
+        assertNull("first a look at what is open now", shown())
+        ShadowLooper.idleMainLooper(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        val intent = shown()
+        assertEquals(x, intent?.getStringExtra("pkg"))
+        assertEquals("a new visit, not the end of the old one", "ask", intent?.getStringExtra("kind"))
+        // Saying no leaves the browser usable, on an empty tab.
+        assertTrue(leaveInside(x, home = false))
+        assertEquals("about:blank", shown()?.dataString)
+        pass(1)
+        assertTrue(shadowOf(service).globalActionsPerformed.isEmpty())
+        assertNull(shown())
+    }
+
+    private fun millis(ms: Long) = ShadowLooper.idleMainLooper(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
+    private fun other(pkg: String) = spyRoot().apply { packageName = pkg }
+    private val back = AccessibilityService.GLOBAL_ACTION_BACK
+
+    @Test fun sayingNoToALinkLeadsBackToTheAppItWasIn() = withSites { service ->
+        val screen = shadowOf(service)
+        app.model.changeRules { it.toggledTimed(x) }
+        // An old tab that was left on the website makes no difference.
+        window(chrome); SiteService.show(chrome, x); shown()
+        window("com.bank")
+        window(chrome); SiteService.show(chrome, x)
+        assertEquals("ask", shown()?.getStringExtra("kind"))
+        assertTrue(leaveInside(x, home = false))
+        // The question is still in the way at first, and Back is not for it.
+        screen.setRootInActiveWindow(other(app.packageName))
+        millis(450)
+        assertTrue(screen.globalActionsPerformed.isEmpty())
+        // Then there is an earlier page of the same website, and then the app.
+        screen.setRootInActiveWindow(page("x.com/home"))
+        millis(700)
+        assertEquals(listOf(back), screen.globalActionsPerformed)
+        millis(700)
+        assertEquals(listOf(back, back), screen.globalActionsPerformed)
+        assertTrue(leavingInside)
+        screen.setRootInActiveWindow(other("com.bank"))
+        window("com.bank")
+        millis(700)
+        assertFalse(leavingInside)
+        pass(1)
+        assertEquals("the app itself is not sent back", listOf(back, back), screen.globalActionsPerformed)
+        assertNull("no empty tab, no question", shown())
+    }
+
+    @Test fun sayingNoLeadsBackToThePageBefore() = withSites { service ->
+        val screen = shadowOf(service)
+        val look = SiteService::class.java.getDeclaredMethod("lookInto", AccessibilityNodeInfo::class.java, String::class.java).apply { isAccessible = true }
+        app.model.changeRules { it.toggledTimed(x) }
+        window(app.packageName, MainActivity::class.java.name)
+        window(chrome)
+        look.invoke(service, page("google.com/search"), chrome)
+        look.invoke(service, page("x.com/home"), chrome)
+        assertEquals(x, shown()?.getStringExtra("pkg"))
+        assertTrue(leaveInside(x, home = false))
+        screen.setRootInActiveWindow(page("x.com/home"))
+        millis(450)
+        screen.setRootInActiveWindow(page("google.com/search"))
+        pass(1)
+        assertEquals(listOf(back), screen.globalActionsPerformed)
+        assertFalse(leavingInside)
+        assertNull(shown())
+    }
+
+    @Test fun aWebsiteThatBackDoesNotLeaveGivesWayToAnEmptyTab() = withSites { service ->
+        app.model.changeRules { it.toggledTimed(x) }
+        window("com.bank")
+        window(chrome); SiteService.show(chrome, x); shown()
+        shadowOf(service).setRootInActiveWindow(page("x.com/home"))
+        assertTrue(leaveInside(x, home = false))
+        pass(1)
+        assertEquals(listOf(back, back, back), shadowOf(service).globalActionsPerformed)
+        assertEquals("about:blank", shown()?.dataString)
+        assertFalse(leavingInside)
+    }
+
+    @Test fun aLinkThatOpensAnotherTabIsNotTakenForTheWebsite() = withSites {
+        app.model.changeRules { it.toggledTimed(x) }
+        window(chrome); SiteService.show(chrome, x); shown()
+        window("com.bank")
+        window(chrome)
+        // What the service reads once the new tab is there.
+        SiteService.show(chrome, null)
+        pass(1)
+        assertNull(shown())
+    }
+
+    /** What Chrome shows, as far as the service looks at it. */
+    private fun page(address: String?, view: String = "url_bar", focused: Boolean = false): AccessibilityNodeInfo {
+        val bar = AccessibilityNodeInfo.obtain().apply {
+            viewIdResourceName = "$chrome:id/$view"; text = address; isFocused = focused; isVisibleToUser = true
+        }
+        val root = spyRoot(bar)
+        root.packageName = chrome
+        return root
+    }
+
+    /** Robolectric has no search by view id, so the window answers for itself. */
+    private fun spyRoot(vararg bars: AccessibilityNodeInfo) = object : AccessibilityNodeInfo() {
+        override fun findAccessibilityNodeInfosByViewId(id: String) = bars.filter { it.viewIdResourceName == id }
+    }
+
+    @Test fun theAddressBarTellsWhichWebsiteIsOpen() = withSites { service ->
+        val look = SiteService::class.java.getDeclaredMethod("lookInto", AccessibilityNodeInfo::class.java, String::class.java).apply { isAccessible = true }
+        fun see(root: AccessibilityNodeInfo): String? { look.invoke(service, root, chrome); return SiteService.keyFor(chrome) }
+        val watches = SiteService::class.java.getDeclaredMethod("watches", String::class.java).apply { isAccessible = true }
+        assertEquals("nothing to look for", false, watches.invoke(service, chrome))
+        app.model.changeRules { it.withBudget(x, 10) }
+        assertEquals(true, watches.invoke(service, chrome))
+        assertEquals(false, watches.invoke(service, "com.bank"))
+        assertNull(see(page("wikipedia.org/wiki/X")))
+        assertEquals(x, see(page("x.com/home")))
+        assertEquals("scrolled away", x, see(page(null, "something_else")))
+        assertEquals("only typing", x, see(page("wikipedia.org", focused = true)))
+        assertNull("a new tab", see(page(null, "search_box_text")))
+        assertEquals(x, see(page("mobile.twitter.com")))
+        assertNull(see(page("news.example.org")))
+    }
+
+    @Test fun anInstalledWebsiteNeedsNoLookIntoTheBrowser() {
+        val web = "org.chromium.webapk.a1"
+        val main = "org.chromium.webapk.shell_apk.h2o.H2OOpaqueMainActivity"
+        val task = "org.chromium.chrome.browser.webapps.SameTaskWebApkActivity"
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(web, main))
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(chrome, task))
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(chrome, "$chrome.Main"))
+        val entries = LauncherModel::class.java.getDeclaredField("entries").apply { isAccessible = true }
+        entries.set(app.model, listOf(AppEntry(web, main, 0, "X", site = "x.com"), AppEntry(chrome, "$chrome.Main", 0, "Chrome")))
+        app.model.changeRules { it.toggledTimed(x) }
+        window(web, main)
+        assertEquals(x, shown()?.getStringExtra("pkg"))
+        app.model.startSession(x, 300)
+        window(chrome, task)
+        assertNull(shown())
+        pass(5)
+        assertEquals("timeUp", shown()?.getStringExtra("kind"))
+        assertEquals(5, app.model.usage.of(x).minutes)
+        // The same browser, as a browser.
+        window(chrome)
+        assertNull(shown())
+    }
+
+    @Test fun anAppClosesItselfOnlyWhenItsTimeRunsOutInFront() {
+        app.model.changeRules { it.copy(autoClose = true) }
+        val done = shadowOf(controller.get()).globalActionsPerformed
+        app.model.startSession(insta, 300)
+        window(insta)
+        pass(5)
+        assertNull("no card", shown())
+        assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_HOME), done)
+        window("com.bank")
+        window(insta)
+        assertPrompt(timeUp = true)
+        assertEquals("opened again on purpose", 1, done.size)
+    }
+
+    @Test fun aBlockEndsTheTimeThatWasGiven() {
+        app.model.startSession(insta, 3600)
+        window(insta)
+        assertNull(shown())
+        app.model.changeRules { it.withBlock(setOf(insta), System.currentTimeMillis() + 48 * 3_600_000L) }
+        val intent = shown()
+        assertEquals("closed", intent?.getStringExtra("kind"))
+        assertTrue(intent!!.getLongExtra("far", -1) > System.currentTimeMillis())
+    }
+
+    private fun overlays() = org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowWindowManagerImpl>(
+        controller.get().getSystemService(android.view.WindowManager::class.java)).views
+
+    @Test fun shortMessagesStandInTheMiddleAndGoByThemselves() {
+        fun message() = overlays().filterIsInstance<android.widget.TextView>().singleOrNull()
+        app.model.changeRules { it.copy(autoClose = true) }
+        app.model.startSession(insta, 300)
+        window(insta)
+        assertNull(message())
+        pass(4)
+        val place = message()?.layoutParams as android.view.WindowManager.LayoutParams
+        assertEquals("1 minute left", message()?.text.toString())
+        assertEquals(android.view.Gravity.CENTER, place.gravity)
+        assertTrue(place.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        ShadowLooper.idleMainLooper(4, java.util.concurrent.TimeUnit.SECONDS)
+        assertNull(message())
+        ShadowLooper.idleMainLooper(56, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(message()?.text.toString().startsWith("Time’s up for"))
+        ShadowLooper.idleMainLooper(4, java.util.concurrent.TimeUnit.SECONDS)
+        assertNull(message())
+    }
+
+    @Test fun theLineIsOnlyThereWhileTimeRuns() {
+        fun lines() = overlays().size
+        window(insta); shown()
+        assertEquals(0, lines())
+        app.model.startSession(insta, 300)
+        assertEquals(1, lines())
+        window("com.bank")
+        assertEquals(0, lines())
+        window(insta)
+        assertEquals(1, lines())
+        app.model.update { it.copy(timeLine = false) }
+        window(insta)
+        assertEquals(0, lines())
+        app.model.update { it.copy(timeLine = true) }
+        window(insta)
+        pass(5)
+        assertEquals(0, lines())
+    }
+
     @Test fun delayedSessionStopsAfterThirtySeconds() {
         window(insta)
         assertEquals("ask", shown()?.getStringExtra("kind"))
@@ -432,5 +709,12 @@ class ServiceTest {
         while (xml.next() != org.xmlpull.v1.XmlPullParser.START_TAG) Unit
         val names = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "packageNames")
         assertEquals(Feed.entries.map { it.pkg }, names.split(','))
+    }
+
+    @Test fun theWebsiteServiceIsLimitedToBrowsers() {
+        val xml = app.resources.getXml(R.xml.sites_service)
+        while (xml.next() != org.xmlpull.v1.XmlPullParser.START_TAG) Unit
+        val names = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "packageNames")
+        assertEquals(Browser.entries.map { it.pkg }, names.split(','))
     }
 }
