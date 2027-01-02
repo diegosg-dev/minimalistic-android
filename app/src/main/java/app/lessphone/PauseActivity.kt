@@ -2,6 +2,7 @@ package app.lessphone
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -11,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,6 +31,7 @@ import app.lessphone.ui.rememberHomeInfo
 /** Covers a timed app that was opened from outside the launcher, or whose time is up. */
 class PauseActivity : ComponentActivity() {
     private var prompt by mutableStateOf<Prompt?>(null)
+    private var promptToken by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,22 +44,24 @@ class PauseActivity : ComponentActivity() {
             val prefs by model.prefs.collectAsState()
             BackHandler { leave() }
             prompt?.let { p ->
-                val use = remember(p) { model.useToday(p.pkg) }
-                LessPhoneTheme(prefs) {
-                    PauseScreen(
-                        info = rememberHomeInfo(),
-                        appName = model.catalog.collectAsState().value.nameFor(p.pkg),
-                        prompt = p,
-                        waitSeconds = waitFor(p, use, prefs.rules),
-                        use = use,
-                        lastMinutes = prefs.lastMinutes[p.pkg],
-                        onPick = { seconds -> accept(p, seconds) },
-                        onClose = ::leave,
-                        leftToday = remember(p) { model.leftToday(p.pkg) },
-                        longest = prefs.friction.longest,
-                        dayStart = prefs.dayStart,
-                        extensions = prefs.extensions,
-                    )
+                key(p, promptToken) {
+                    val use = remember(p, promptToken) { model.useToday(p.pkg) }
+                    LessPhoneTheme(prefs) {
+                        PauseScreen(
+                            info = rememberHomeInfo(),
+                            appName = model.catalog.collectAsState().value.nameFor(p.pkg),
+                            prompt = p,
+                            waitSeconds = waitFor(p, use, prefs.rules),
+                            use = use,
+                            lastMinutes = prefs.lastMinutes[p.pkg],
+                            onPick = { seconds -> accept(p, seconds) },
+                            onClose = ::leave,
+                            leftToday = remember(p, promptToken) { model.leftToday(p.pkg) },
+                            longest = prefs.friction.longest,
+                            dayStart = prefs.dayStart,
+                            extensions = prefs.extensions,
+                        )
+                    }
                 }
             }
         }
@@ -65,52 +71,70 @@ class PauseActivity : ComponentActivity() {
         // The day or blocked hours may have changed while the question was on screen.
         model.catchUp()
         model.settleUsage()
-        val current = model.promptInFront(SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        val current = model.promptInFront(now)
         if (current != null && current != shown) {
             prompt = current
+            promptToken++
             return
         }
-        // Out of the way first, so that the service sees the app itself in front again.
-        visible = false
-        if (current == null) LessPhoneService.sessionChanged()
-        else {
+        if (current != null) {
             if (shown is Prompt.Ask) model.update { it.copy(lastMinutes = it.lastMinutes + (shown.pkg to seconds / 60)) }
-            if (!model.startSession(shown.pkg, seconds, extra = shown.pastLimit)) LessPhoneService.sessionChanged()
+            model.startSession(shown.pkg, seconds, extra = shown.pastLimit)
+            // Keep visible while checking for a follow-up prompt (e.g., parent browser/app limit) so this singleTask activity isn't finished over it.
+            val next = model.promptInFront(SystemClock.elapsedRealtime())
+            if (next != null) {
+                prompt = next
+                promptToken++
+                return
+            }
         }
+        // Out of the way first, so that the service sees the app itself in front again.
+        if (active === this) active = null
+        LessPhoneService.sessionChanged()
         finish()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        keepUprightOnPhones()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.prompt()?.let { prompt = it }
+        setIntent(intent)
+        intent.prompt()?.let {
+            prompt = it
+            promptToken++
+        }
     }
 
     override fun onStart() {
         super.onStart()
-        visible = true
+        active = this
     }
 
     override fun onResume() {
         super.onResume()
-        visible = true
+        active = this
         if (inCall()) stepAside()
     }
 
     /** In split screen this stays resumed while the app beside it is used. */
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
-        visible = isTopResumedActivity
+        if (isTopResumedActivity) active = this else if (active === this) active = null
     }
 
     // Already here, not in onStop: that can come seconds after another app has taken the screen, and
     // until then the service would take that app for one that is still covered.
     override fun onPause() {
-        visible = false
+        if (active === this) active = null
         super.onPause()
     }
 
     override fun onStop() {
-        visible = false
+        if (active === this) active = null
         super.onStop()
         // Never linger behind other apps. The service asks again when the timed app is back in front;
         // asking from here would race with the user going home.
@@ -118,6 +142,7 @@ class PauseActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (active === this) active = null
         if (open === this) open = null
         super.onDestroy()
     }
@@ -129,10 +154,12 @@ class PauseActivity : ComponentActivity() {
         // Leaving the short videos leads back to the app they are in. Whoever has only just come to a website goes
         // back to where the link was, or stays in the browser: it was perhaps opened for something else.
         if (leaveInside(left.pkg, home = left !is Prompt.Ask)) {
-            visible = false
+            if (active === this) active = null
             return finish()
         }
-        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        runCatching {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
         finish()
     }
 
@@ -143,15 +170,16 @@ class PauseActivity : ComponentActivity() {
         private const val FAR = "far"
         private const val CAP = "cap"
 
+        private var active: PauseActivity? = null
+
         /** Whether the question is in front of everything else. */
-        var visible = false
-            private set
+        val visible: Boolean get() = active != null
 
         private var open: PauseActivity? = null
 
         /** Leads back to the app underneath, without counting as an answer. */
         fun stepAside() {
-            visible = false
+            active = null
             open?.finish()
         }
 

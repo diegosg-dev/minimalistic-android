@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,17 +28,20 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -45,7 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -53,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -62,6 +67,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lessphone.R
@@ -71,15 +77,26 @@ import app.lessphone.core.AppEntry
 @Composable
 fun Modifier.fadingEdges(top: Dp = 20.dp, bottom: Dp = 40.dp): Modifier {
     val back = Ink.back
-    return drawWithContent {
-        drawContent()
-        if (top > 0.dp) drawRect(Brush.verticalGradient(listOf(back, back.copy(alpha = 0f)), 0f, top.toPx()), size = Size(size.width, top.toPx()))
-        val b = bottom.toPx()
-        if (b > 0f) drawRect(
-            Brush.verticalGradient(listOf(back.copy(alpha = 0f), back), size.height - b, size.height),
-            topLeft = Offset(0f, size.height - b), size = Size(size.width, b),
-        )
+    return drawWithCache {
+        val topPx = top.toPx()
+        val bottomPx = bottom.toPx()
+        val topBrush = if (topPx > 0f) Brush.verticalGradient(listOf(back, back.copy(alpha = 0f)), 0f, topPx) else null
+        val bottomBrush = if (bottomPx > 0f) Brush.verticalGradient(listOf(back.copy(alpha = 0f), back), size.height - bottomPx, size.height) else null
+        onDrawWithContent {
+            drawContent()
+            if (topBrush != null) drawRect(topBrush, size = Size(size.width, topPx))
+            if (bottomBrush != null) drawRect(bottomBrush, topLeft = Offset(0f, size.height - bottomPx), size = Size(size.width, bottomPx))
+        }
     }
+}
+
+/** Clears tall status bars and camera cutouts while preserving default visual spacing. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun topBarClearance(min: Dp = 36.dp): Dp {
+    val density = LocalDensity.current
+    val inset = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(this).toDp() }
+    return maxOf(min, inset + 8.dp)
 }
 
 /** Keeps clear of a camera cutout or navigation bar at the side in landscape. */
@@ -97,9 +114,12 @@ fun BackArrow(onClick: () -> Unit) {
         Canvas(Modifier.size(20.dp)) {
             val w = 1.75.dp.toPx()
             val m = size.height / 2
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            val tip = if (rtl) size.width else 0f
+            val wing = if (rtl) size.width * .64f else size.width * .36f
             drawLine(ink, Offset(0f, m), Offset(size.width, m), w, StrokeCap.Round)
-            drawLine(ink, Offset(0f, m), Offset(size.width * .36f, m - size.width * .36f), w, StrokeCap.Round)
-            drawLine(ink, Offset(0f, m), Offset(size.width * .36f, m + size.width * .36f), w, StrokeCap.Round)
+            drawLine(ink, Offset(tip, m), Offset(wing, m - size.width * .36f), w, StrokeCap.Round)
+            drawLine(ink, Offset(tip, m), Offset(wing, m + size.width * .36f), w, StrokeCap.Round)
         }
     }
 }
@@ -134,8 +154,8 @@ fun Hairline(modifier: Modifier = Modifier, color: Color = Ink.line) = Box(modif
 /** Every page starts the same way: back, its name, a line. The first page of all has nowhere to go back to. */
 @Composable
 fun PageTop(title: String, onBack: (() -> Unit)?) {
-    Column(Modifier.fillMaxWidth().padding(top = 36.dp)) {
-        Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = topBarClearance(36.dp))) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp)) {
             if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) { BackArrow(onBack) }
             Label(
                 title, Modifier.align(Alignment.Center).padding(horizontal = 50.dp).semantics { heading() },
@@ -206,9 +226,11 @@ fun ProfileTag(entry: AppEntry, modifier: Modifier = Modifier) {
 fun Chevron(modifier: Modifier = Modifier) = Canvas(modifier.size(6.dp, 10.dp)) {
     val w = 1.5.dp.toPx()
     // The round end stays inside the margin.
-    val tip = size.width - w / 2
-    drawLine(Ink.dim, Offset(w / 2, 0f), Offset(tip, size.height / 2), w, StrokeCap.Round)
-    drawLine(Ink.dim, Offset(tip, size.height / 2), Offset(w / 2, size.height), w, StrokeCap.Round)
+    val rtl = layoutDirection == LayoutDirection.Rtl
+    val edge = if (rtl) size.width - w / 2 else w / 2
+    val tip = if (rtl) w / 2 else size.width - w / 2
+    drawLine(Ink.dim, Offset(edge, 0f), Offset(tip, size.height / 2), w, StrokeCap.Round)
+    drawLine(Ink.dim, Offset(tip, size.height / 2), Offset(edge, size.height), w, StrokeCap.Round)
 }
 
 /** Opens more right below. */
@@ -263,7 +285,10 @@ fun AppSwitchRow(label: String, on: Boolean, note: String?, faint: Boolean, onOp
                 }
                 .semantics { contentDescription = label }
                 // The name and the switch do different things, so there is a line between them.
-                .drawBehind { drawLine(line, Offset(0f, center.y - 12.dp.toPx()), Offset(0f, center.y + 12.dp.toPx()), 1.dp.toPx()) }
+                .drawBehind {
+                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width else 0f
+                    drawLine(line, Offset(x, center.y - 12.dp.toPx()), Offset(x, center.y + 12.dp.toPx()), 1.dp.toPx())
+                }
                 .padding(start = 18.dp, end = Grid.edge),
             Alignment.Center,
         ) { Box(Modifier.alpha(if (faint) 0.5f else 1f)) { Toggle(on) } }
@@ -289,6 +314,7 @@ private fun Toggle(on: Boolean) {
     }
 }
 
+@Immutable
 class Choice(val name: String, val on: Boolean, val onClick: () -> Unit)
 
 /** All options in view in one frame, the chosen one lit. One tap, no cycling. */
@@ -304,13 +330,13 @@ fun ChoiceRow(title: String?, choices: List<Choice>, note: String? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Grid.edge, vertical = 10.dp)) {
         if (title != null) Label(title, Modifier.padding(bottom = if (note == null) 10.dp else 4.dp))
         if (note != null) Label(note, Modifier.padding(bottom = 10.dp), size = 14.sp, color = Ink.dim, maxLines = 6, lineHeight = 20.sp)
-        Row(Modifier.fillMaxWidth().clip(shape).border(1.dp, Ink.line, shape).padding(3.dp)) {
+        Row(Modifier.fillMaxWidth().selectableGroup().clip(shape).border(1.dp, Ink.line, shape).padding(3.dp)) {
             choices.forEach { choice ->
                 val on = choice.on
                 val fill by animateColorAsState(if (on) Ink.line else Ink.line.copy(alpha = 0f), tween(140), label = "segment")
                 val ink by animateColorAsState(if (on) Ink.text else Ink.dim, tween(140), label = "segmentText")
                 Box(
-                    Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(11.dp)).background(fill)
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(11.dp)).background(fill)
                         .selectable(on, role = Role.RadioButton) {
                             if (!on) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                             choice.onClick()

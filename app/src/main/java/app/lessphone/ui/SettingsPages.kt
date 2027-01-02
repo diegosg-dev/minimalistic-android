@@ -268,14 +268,18 @@ fun HomeAppsPage(
     val first = remember { prefs.favourites.isEmpty() }
     val choices = rememberHomeChoices(prefs, catalog)
     val field = rememberTextFieldState()
+    val found = remember(choices.catalog.apps, field.wanted) {
+        if (field.wanted.isEmpty()) emptyList() else search(choices.catalog.apps, field.wanted)
+    }
     ListPage(
         stringResource(R.string.home_apps), onBack,
         "${stringResource(R.string.count_of, choices.chosen.size, Prefs.MAX_FAVOURITES)}. ${stringResource(R.string.reorder_hint)}",
         onDone = if (first) onBack else null, search = field,
-    ) { homeChoices(choices, prefs, field.wanted, onToggle, onFolder, onNewFolder) }
+    ) { homeChoices(choices, prefs, field.wanted, onToggle, onFolder, onNewFolder, found) }
 }
 
 /** The apps a home screen can be made of, in the order they are offered. */
+@androidx.compose.runtime.Immutable
 class HomeChoices(val catalog: Catalog, val chosen: Set<String>, val yours: List<AppItem>, val recommended: List<AppItem>, val others: List<AppItem>) {
     val full: Boolean get() = chosen.size >= Prefs.MAX_FAVOURITES
 }
@@ -295,6 +299,7 @@ fun rememberHomeChoices(prefs: Prefs, catalog: Catalog): HomeChoices {
 /** What is there already, a few good ones, folders, and then everything. While searching only what was found. */
 fun LazyListScope.homeChoices(
     choices: HomeChoices, prefs: Prefs, query: String, onToggle: (AppItem) -> Unit, onFolder: (AppItem) -> Unit, onNewFolder: () -> Unit,
+    found: List<AppItem>? = null,
 ) {
     fun rows(apps: List<AppItem>) = items(apps, key = { it.id }) { app ->
         val on = app.id in choices.chosen
@@ -302,9 +307,9 @@ fun LazyListScope.homeChoices(
         PickRow(app.name, on, folder?.let { stringResource(R.string.in_folder, it.name) }, enabled = on || !choices.full) { onToggle(app) }
     }
     if (query.isNotEmpty()) {
-        val found = search(choices.catalog.apps, query)
-        rows(found)
-        if (found.isEmpty()) item { Note(stringResource(R.string.no_match)) }
+        val matches = found ?: search(choices.catalog.apps, query)
+        rows(matches)
+        if (matches.isEmpty()) item { Note(stringResource(R.string.no_match)) }
         return
     }
     if (choices.yours.isNotEmpty()) item { Section(stringResource(R.string.on_home)) }

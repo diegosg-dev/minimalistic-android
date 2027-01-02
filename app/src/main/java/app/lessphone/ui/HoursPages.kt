@@ -4,10 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -117,14 +119,19 @@ private fun Days(days: Set<Int>, onChange: (Set<Int>) -> Unit) {
             val full = day.getDisplayName(TextStyle.FULL, locale)
             Box(
                 Modifier.weight(1f).heightIn(min = 48.dp)
-                    .toggleable(on, role = Role.Checkbox) {
+                    .toggleable(on, enabled = !(on && days.size == 1), role = Role.Checkbox) {
                         val next = if (on) days - day.value else days + day.value
                         if (next.isNotEmpty()) onChange(next)
                     }
                     .semantics { contentDescription = full },
                 Alignment.Center,
             ) {
-                Box(Modifier.size(38.dp).clip(CircleShape).background(if (on) Ink.text else Ink.panel), Alignment.Center) {
+                Box(
+                    Modifier.sizeIn(maxWidth = 38.dp, maxHeight = 38.dp).fillMaxWidth().aspectRatio(1f)
+                        .clip(CircleShape).background(if (on) Ink.text else Ink.panel)
+                        .clearAndSetSemantics { },
+                    Alignment.Center,
+                ) {
                     Label(day.getDisplayName(TextStyle.NARROW, locale), size = 15.sp, color = if (on) Ink.back else Ink.text)
                 }
             }

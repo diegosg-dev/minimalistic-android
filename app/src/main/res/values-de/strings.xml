@@ -512,7 +512,7 @@
     <string name="visits_are_up">Heute keine Besuche mehr</string>
     <string name="default_is_more">Standard ist %1$d, wie unter „Weitere Limits“ festgelegt.</string>
     <string name="adaptive">Adaptive Pausen</string>
-    <string name="adaptive_note">Bei jeder ablenkenden App verlängert sich die Pause heute um 5 s pro Besuch, 5 s je 15 min Nutzung und 10 s pro Verlängerung. Höchstens 2 min.</string>
+    <string name="adaptive_note">Bei jeder ablenkenden App verlängert sich die Pause heute um 5 s pro Besuch, 5 s je 15 Min. Nutzung und 10 s pro Verlängerung. Höchstens 2 Min.</string>
     <string name="extra_time">Extrazeit</string>
     <string name="extensions_daily">Verlängerungen pro App und Tag</string>
     <string name="extensions_note">Für jede App, Website und jeden Kurzvideo-Feed wird getrennt gezählt. Mit 0 schaltest du Extrazeit auch während der Sperrzeiten aus.</string>

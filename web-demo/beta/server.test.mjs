@@ -963,3 +963,82 @@ test('closes static file read streams cleanly on client abort and read errors', 
     await env.cleanup()
   }
 })
+
+test('supports ETag 304 revalidation, preserves entries on partial updates, rejects empty creates, and rate limits admin auth', async () => {
+  const env = await makeTempEnv()
+  await fsp.writeFile(path.join(env.publicDir, 'lessphone.js'), 'console.log("bundle")', 'utf8')
+  const { port, close } = await startServer({
+    publicDir: env.publicDir,
+    dataDir: env.dataDir,
+    adminToken: 'secret-admin',
+    adminRateLimitMax: 2,
+  })
+
+  try {
+    // ETag + 304 Not Modified on static bundle
+    const first = await rawRequest(port, { path: '/lessphone.js' })
+    assert.equal(first.status, 200)
+    assert.equal(first.headers['cache-control'], 'no-cache')
+    assert.ok(first.headers.etag)
+    const revalidated = await rawRequest(port, {
+      path: '/lessphone.js',
+      headers: { 'If-None-Match': first.headers.etag },
+    })
+    assert.equal(revalidated.status, 304)
+
+    // Empty create rejected with 400
+    const emptyCreate = await rawRequest(port, {
+      method: 'POST',
+      path: '/api/feedback',
+      body: {},
+    })
+    assert.equal(emptyCreate.status, 400)
+
+    // Partial update without entries preserves existing entries
+    const created = await rawRequest(port, {
+      method: 'POST',
+      path: '/api/feedback',
+      body: { tester: 'Kai', entries: { Home: 'Looks great' } },
+    })
+    assert.equal(created.status, 201)
+    const partial = await rawRequest(port, {
+      method: 'POST',
+      path: '/api/feedback',
+      body: { id: created.json.id, editToken: created.json.editToken, submitted: true },
+    })
+    assert.equal(partial.status, 200)
+    assert.equal(partial.json.count, 1)
+
+    // Partial update with entries: null is rejected instead of wiping stored entries
+    const nullEntries = await rawRequest(port, {
+      method: 'POST',
+      path: '/api/feedback',
+      body: { id: created.json.id, editToken: created.json.editToken, entries: null },
+    })
+    assert.equal(nullEntries.status, 400)
+
+    // Admin auth failures are rate limited and block even valid tokens from the locked IP
+    const f1 = await rawRequest(port, { path: '/api/feedback', headers: { Authorization: 'Bearer wrong' } })
+    const f2 = await rawRequest(port, { path: '/api/feedback', headers: { Authorization: 'Bearer wrong' } })
+    const f3 = await rawRequest(port, { path: '/api/feedback', headers: { Authorization: 'Bearer wrong' } })
+    const lockedValid = await rawRequest(port, { path: '/api/feedback', headers: { Authorization: 'Bearer secret-admin' } })
+    assert.equal(f1.status, 401)
+    assert.equal(f2.status, 401)
+    assert.equal(f3.status, 429)
+    assert.ok(f3.headers['retry-after'])
+    assert.equal(lockedValid.status, 429)
+    assert.ok(lockedValid.headers['retry-after'])
+
+    // Valid admin token from an unlocked IP succeeds and returns preserved entries
+    const ok = await rawRequest(port, {
+      path: '/api/feedback',
+      headers: { Authorization: 'Bearer secret-admin', 'X-Forwarded-For': '203.0.113.42' },
+    })
+    assert.equal(ok.status, 200)
+    assert.equal(ok.json[0].entries.Home, 'Looks great')
+    assert.equal(ok.json[0].submitted, true)
+  } finally {
+    await close()
+    await env.cleanup()
+  }
+})

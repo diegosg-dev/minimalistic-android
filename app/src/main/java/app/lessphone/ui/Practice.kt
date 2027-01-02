@@ -39,7 +39,7 @@ import app.lessphone.core.Trigger
 
 /** The swipes there are to try: those that do something. */
 fun Prefs.practice(): List<Trigger> =
-    listOf(Trigger.SwipeUp, Trigger.SwipeLeft, Trigger.SwipeDown).filter { action(it).act != Act.None }
+    listOf(Trigger.SwipeUp, Trigger.SwipeLeft, Trigger.SwipeRight, Trigger.SwipeDown).filter { action(it).act != Act.None }
 
 /** Each swipe is tried once and ticked off. Nothing opens, and it can be left at any time. */
 @Composable
@@ -63,7 +63,8 @@ fun PracticePage(prefs: Prefs, appName: (String) -> String?, onDone: () -> Unit)
             }
             .sidePadding().readable().navigationBarsPadding(),
     ) {
-        Column(Modifier.weight(1f).fillMaxWidth().padding(top = 108.dp)) {
+        val short = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 640.dp
+        Column(Modifier.weight(1f).fillMaxWidth().padding(top = if (short) topBarClearance(48.dp) else topBarClearance(108.dp))) {
             Label(
                 stringResource(R.string.practice_title), Modifier.padding(horizontal = Grid.edge).semantics { heading() },
                 size = 28.sp, weight = FontWeight.Light, maxLines = 2, lineHeight = 35.sp,

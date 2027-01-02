@@ -32,7 +32,7 @@
     <string name="close_app">Cerrar %1$s</string>
 
     <string name="settings">Ajustes</string>
-    <string name="off">No</string>
+    <string name="off">Desactivado</string>
     <string name="status_bar">Barra de estado</string>
     <string name="hidden_apps">Apps ocultas</string>
     <string name="none_hidden">No hay nada oculto. Mantén pulsada una app de la lista para ocultarla.</string>
@@ -288,7 +288,7 @@
     <string name="every_day">Todos los días</string>
     <string name="weekdays">De lunes a viernes</string>
     <string name="next_morning">Termina al día siguiente.</string>
-    <string name="closed_until">Bloqueada hasta las %1$s</string>
+    <string name="closed_until">Bloqueada hasta: %1$s</string>
     <string name="closed_always">Has bloqueado esta app</string>
     <string name="never">Bloqueada</string>
     <string name="never_opens">Siempre bloqueada</string>

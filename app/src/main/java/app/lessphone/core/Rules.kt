@@ -86,9 +86,13 @@ data class Rules(
     fun sharedBudget(pkg: String): Int? = friction.daily.takeIf { pkg in timed }
 
     /** Whether anything rests on what was counted today. */
-    val hasBudgets: Boolean get() = budgets.isNotEmpty() || weekend.budgets.isNotEmpty() || opens.isNotEmpty() ||
+    val hasBudgets: Boolean get() = budgets.values.any { it < Hours.DAY } ||
+        weekend.budgets.values.any { it < Hours.DAY } ||
+        opens.values.any { it < ANY } ||
         (extensions.daily ?: 0) > 0 || timed.isNotEmpty() && (
-            growing || adaptive || listOf(friction.daily, together, opensEach, weekend.daily, weekend.together).any { it != null }
+            growing || adaptive ||
+                listOf(friction.daily, together, weekend.daily, weekend.together).any { it != null && it < Hours.DAY } ||
+                (opensEach != null && opensEach < ANY)
         )
 
     /** The preset these rules match, or null once the user has tuned them. */

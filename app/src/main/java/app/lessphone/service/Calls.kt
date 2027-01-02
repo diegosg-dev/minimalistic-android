@@ -33,8 +33,6 @@ class Calls(private val context: Context, private val onChange: (Boolean) -> Uni
     private val sounds = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
             look()
-            // Before Android 12 nothing else tells that a call is over, and its sound can stop a moment earlier.
-            if (on && Build.VERSION.SDK_INT < 31) handler.postDelayed(again, 2_000)
         }
     }
     private val modes: Any? = if (Build.VERSION.SDK_INT >= 31) modeListener() else null
@@ -47,6 +45,7 @@ class Calls(private val context: Context, private val onChange: (Boolean) -> Uni
         audio.registerAudioPlaybackCallback(sounds, handler)
         if (Build.VERSION.SDK_INT >= 31) audio.addOnModeChangedListener(context.mainExecutor, modes as AudioManager.OnModeChangedListener)
         now()
+        schedulePollIfNeeded()
     }
 
     fun stop() {
@@ -58,9 +57,15 @@ class Calls(private val context: Context, private val onChange: (Boolean) -> Uni
     /** Asked for right now, without being told about it again. */
     fun now(): Boolean = context.inCall().also { on = it }
 
-    private fun look() {
+    private fun schedulePollIfNeeded() {
         handler.removeCallbacks(again)
+        // Before Android 12 nothing else tells that a call is over, and its sound can stop earlier.
+        if (on && Build.VERSION.SDK_INT < 31) handler.postDelayed(again, 3_000)
+    }
+
+    private fun look() {
         val before = on
         if (now() != before) onChange(on)
+        schedulePollIfNeeded()
     }
 }

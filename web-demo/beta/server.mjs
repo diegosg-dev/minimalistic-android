@@ -84,7 +84,7 @@ function extractRawPath(reqUrl) {
   }
 }
 
-function renderFeedbackPage(items) {
+function renderFeedbackPage(items, nonce = '') {
   const cards = items.length
     ? items.map(item => {
         const entries = Object.entries(item.entries || {})
@@ -154,7 +154,7 @@ a.btn,button{font:inherit;font-size:14px;font-weight:500;padding:8px 14px;border
   </header>
   ${cards}
 </main>
-<script>
+<script${nonce ? ` nonce="${esc(nonce)}"` : ''}>
 document.addEventListener('click', async e => {
   const id = e.target.dataset?.del
   if (!id || !confirm('Delete this feedback entry?')) return
@@ -192,14 +192,19 @@ export function createServer(options = {}) {
     options.createRateLimitMax ?? process.env.FEEDBACK_CREATE_RATE_MAX,
     Math.min(15, EDIT_RATE_LIMIT_MAX)
   )
+  const ADMIN_RATE_LIMIT_MAX = parsePositiveInt(
+    options.adminRateLimitMax ?? process.env.FEEDBACK_ADMIN_RATE_MAX,
+    20
+  )
   const RATE_LIMIT_WINDOW_MS = parsePositiveInt(options.rateLimitWindowMs ?? process.env.FEEDBACK_RATE_WINDOW_MS, 15 * 60 * 1000)
   const RATE_LIMIT_MAX_KEYS = parsePositiveInt(options.rateLimitMaxKeys ?? process.env.FEEDBACK_RATE_MAX_KEYS, 10000)
 
   const createRateLimits = new Map()
   const editRateLimits = new Map()
+  const adminRateLimits = new Map()
   const sweepTimer = setInterval(() => {
     const now = Date.now()
-    for (const map of [createRateLimits, editRateLimits]) {
+    for (const map of [createRateLimits, editRateLimits, adminRateLimits]) {
       for (const [k, v] of map) {
         if (now >= v.resetAt) map.delete(k)
       }
@@ -264,25 +269,29 @@ export function createServer(options = {}) {
     return new Promise((resolve, reject) => {
       const chunks = []
       let total = 0
-      let tooLarge = false
+      let settled = false
+      const done = (err, val) => {
+        if (settled) return
+        settled = true
+        if (err) reject(err)
+        else resolve(val)
+      }
       req.on('data', chunk => {
-        if (tooLarge) return
+        if (settled) return
         total += chunk.length
         if (total > MAX_BODY_BYTES) {
-          tooLarge = true
           const err = new Error('Body too large')
           err.statusCode = 413
           req.pause()
-          reject(err)
+          done(err)
           return
         }
         chunks.push(chunk)
       })
-      req.on('end', () => {
-        if (!tooLarge) resolve(Buffer.concat(chunks).toString('utf8'))
-      })
-      req.on('error', err => {
-        if (!tooLarge) reject(err)
+      req.on('end', () => done(null, Buffer.concat(chunks).toString('utf8')))
+      req.on('error', err => done(err))
+      req.on('close', () => {
+        if (!settled && !req.complete) done(new Error('Request aborted'))
       })
     })
   }
@@ -303,6 +312,24 @@ export function createServer(options = {}) {
     const forwarded = Array.isArray(raw) ? raw.join(',') : (raw || '')
     const candidate = forwarded.split(',').pop().trim()
     return (candidate || req.socket?.remoteAddress || 'unknown').slice(0, 128)
+  }
+
+  function isRateLimited(map, req, max) {
+    const now = Date.now()
+    const key = getClientIp(req)
+    const entry = map.get(key)
+    if (!entry) return { limited: false, retryAfterSec: 0 }
+    if (now >= entry.resetAt) {
+      map.delete(key)
+      return { limited: false, retryAfterSec: 0 }
+    }
+    if (entry.count >= max) {
+      return {
+        limited: true,
+        retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+      }
+    }
+    return { limited: false, retryAfterSec: 0 }
   }
 
   function checkRateLimit(map, req, max) {
@@ -367,10 +394,7 @@ export function createServer(options = {}) {
   }
 
   function requireAdmin(req, res, { isHtml = false } = {}) {
-    const auth = checkAdminAuth(req)
-    if (auth.ok) return true
-
-    if (auth.status === 503) {
+    if (!ADMIN_TOKEN) {
       if (isHtml) {
         res.writeHead(503, {
           ...SAFE_HEADERS,
@@ -382,6 +406,36 @@ export function createServer(options = {}) {
       } else {
         sendJson(res, 503, { error: 'Feedback admin access is not configured' }, { Vary: 'Authorization' })
       }
+      return false
+    }
+
+    const sendRateLimited = retryAfterSec => {
+      const headers = { 'Retry-After': String(retryAfterSec), Vary: 'Authorization' }
+      if (isHtml) {
+        res.writeHead(429, {
+          ...SAFE_HEADERS,
+          ...headers,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        })
+        res.end(req.method === 'HEAD' ? undefined : 'Too many failed authentication attempts.')
+      } else {
+        sendJson(res, 429, { error: 'Too many failed authentication attempts' }, headers)
+      }
+    }
+
+    const locked = isRateLimited(adminRateLimits, req, ADMIN_RATE_LIMIT_MAX)
+    if (locked.limited) {
+      sendRateLimited(locked.retryAfterSec)
+      return false
+    }
+
+    const auth = checkAdminAuth(req)
+    if (auth.ok) return true
+
+    const rl = checkRateLimit(adminRateLimits, req, ADMIN_RATE_LIMIT_MAX)
+    if (!rl.allowed) {
+      sendRateLimited(rl.retryAfterSec)
       return false
     }
 
@@ -422,7 +476,7 @@ export function createServer(options = {}) {
     if (body.submitted !== undefined && typeof body.submitted !== 'boolean') {
       return { ok: false, error: 'Invalid submitted flag' }
     }
-    if (body.entries !== undefined && body.entries !== null && !isPlainObject(body.entries)) {
+    if (body.entries !== undefined && !isPlainObject(body.entries)) {
       return { ok: false, error: 'Invalid entries' }
     }
 
@@ -497,6 +551,7 @@ export function createServer(options = {}) {
         appVersion: metaFields.appVersion,
         hasBuildSha: body.buildSha !== undefined,
         buildSha: metaFields.buildSha,
+        hasEntries: body.entries !== undefined,
         submitted: Boolean(body.submitted),
         entries,
       },
@@ -578,15 +633,24 @@ export function createServer(options = {}) {
 
     const sendPath = useGz ? gzPath : realTarget
     const isVolatile = ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.css'
+    const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}${useGz ? '-gz' : ''}"`
     const headers = {
       ...SAFE_HEADERS,
       'Content-Type': contentType,
-      'Content-Length': stat.size,
       'Vary': 'Accept-Encoding',
+      'ETag': etag,
+      'Last-Modified': stat.mtime.toUTCString(),
       'Cache-Control': isVolatile ? 'no-cache' : 'public, max-age=3600',
     }
     if (useGz) headers['Content-Encoding'] = 'gzip'
 
+    const inm = req.headers['if-none-match']
+    if (typeof inm === 'string' && inm.split(',').some(t => t.trim().replace(/^W\//, '') === etag)) {
+      res.writeHead(304, headers)
+      return res.end()
+    }
+
+    headers['Content-Length'] = stat.size
     res.writeHead(200, headers)
     if (req.method === 'HEAD') return res.end()
     const stream = createReadStream(sendPath)
@@ -616,6 +680,15 @@ export function createServer(options = {}) {
           raw = await readBody(req)
         } catch (err) {
           if (err?.statusCode === 413) {
+            const rl = checkRateLimit(editRateLimits, req, EDIT_RATE_LIMIT_MAX)
+            if (!rl.allowed) {
+              return sendJson(
+                res,
+                429,
+                { error: 'Too many requests. Please try again shortly.' },
+                { 'Retry-After': String(rl.retryAfterSec), Connection: 'close' }
+              )
+            }
             return sendJson(res, 413, { error: 'Payload too large' }, { Connection: 'close' })
           }
           throw err
@@ -636,6 +709,19 @@ export function createServer(options = {}) {
         }
 
         const input = parsed.data
+        if (!input.id && Object.keys(input.entries).length === 0 && !input.tester) {
+          const rl = checkRateLimit(createRateLimits, req, CREATE_RATE_LIMIT_MAX)
+          if (!rl.allowed) {
+            return sendJson(
+              res,
+              429,
+              { error: 'Too many requests. Please try again shortly.' },
+              { 'Retry-After': String(rl.retryAfterSec) }
+            )
+          }
+          return sendJson(res, 400, { error: 'Feedback submission must include at least one note or tester name.' })
+        }
+
         const rl = input.id
           ? checkRateLimit(editRateLimits, req, EDIT_RATE_LIMIT_MAX)
           : checkRateLimit(createRateLimits, req, CREATE_RATE_LIMIT_MAX)
@@ -661,6 +747,7 @@ export function createServer(options = {}) {
             if (!prev.editTokenHash || !input.editToken || !hashesEqual(prev.editTokenHash, sha256Hex(input.editToken))) {
               return { write: false, value: { status: 403, body: { error: 'Forbidden' } } }
             }
+            const nextEntries = input.hasEntries ? input.entries : (isPlainObject(prev.entries) ? prev.entries : {})
             const record = {
               id: prev.id,
               editTokenHash: prev.editTokenHash,
@@ -673,7 +760,7 @@ export function createServer(options = {}) {
               appVersion: input.hasAppVersion ? input.appVersion : String(prev.appVersion || ''),
               buildSha: input.hasBuildSha ? input.buildSha : String(prev.buildSha || ''),
               submitted: Boolean(input.submitted || prev.submitted),
-              entries: input.entries,
+              entries: nextEntries,
             }
             list.splice(existingIndex, 1)
             list.unshift(record)
@@ -681,7 +768,7 @@ export function createServer(options = {}) {
               write: true,
               value: {
                 status: 200,
-                body: { ok: true, id: record.id, updatedAt: now, count: Object.keys(input.entries).length },
+                body: { ok: true, id: record.id, updatedAt: now, count: Object.keys(nextEntries).length },
               },
             }
           }
@@ -792,13 +879,15 @@ export function createServer(options = {}) {
       if (p === '/feedback' && (req.method === 'GET' || req.method === 'HEAD')) {
         if (!requireAdmin(req, res, { isHtml: true })) return
         const list = await readFeedback()
-        const html = renderFeedbackPage(list.map(toAdminRecord))
+        const nonce = crypto.randomBytes(16).toString('base64')
+        const html = renderFeedbackPage(list.map(toAdminRecord), nonce)
         res.writeHead(200, {
           ...SAFE_HEADERS,
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'Vary': 'Authorization',
           'X-Frame-Options': 'DENY',
+          'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
         })
         return res.end(req.method === 'HEAD' ? undefined : html)
       }
@@ -841,4 +930,13 @@ if (isMain) {
       `LessPhone beta server listening on :${PORT} (public=${PUBLIC_DIR}, data=${DATA_DIR}, adminAuth=${authConfigured ? 'enabled' : 'disabled/fail-closed'})`
     )
   })
+  let shuttingDown = false
+  const shutdown = () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    server.close(() => process.exit(0))
+    setTimeout(() => process.exit(0), 5000).unref()
+  }
+  process.on('SIGTERM', shutdown)
+  process.on('SIGINT', shutdown)
 }

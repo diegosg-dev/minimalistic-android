@@ -558,8 +558,14 @@ class LauncherUiTest {
         dial.performTouchInput { click(Offset(width - 14.dp.toPx(), height / 2f)) }
         compose.waitForIdle()
         compose.onNodeWithText("Open for 15 minutes").performClick()
+        compose.waitForIdle()
         assertEquals("session p.spotify 900", host.log.first())
         assertEquals(15, host.prefs.value.lastMinutes[entry("Spotify").pkg])
+        // Re-open Spotify to verify the remembered time and dial wraparound stop at 1 minute.
+        compose.onNodeWithText("Spotify").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Other time").performClick()
+        compose.waitForIdle()
         dial.performTouchInput {
             down(Offset(width - 14.dp.toPx(), height / 2f))
             moveTo(Offset(width * 0.62f, 16.dp.toPx())); moveTo(Offset(width * 0.4f, 16.dp.toPx())); up()

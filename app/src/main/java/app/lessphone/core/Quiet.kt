@@ -1,7 +1,9 @@
 package app.lessphone.core
 
 import androidx.compose.runtime.Immutable
+import java.time.Duration
 import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.serialization.Serializable
 
 @Serializable enum class Arrival { Now, Later, Never }
@@ -67,9 +69,15 @@ fun delivering(times: List<Int>, now: LocalDateTime): Boolean {
 
 /** Lands a few seconds inside the delivery, never just before it. */
 fun msToNext(times: List<Int>, now: LocalDateTime): Long {
-    val second = (now.hour * 60 + now.minute) * 60 + now.second
-    val wait = times.minOf { (it * 60 - second + DAY_MINUTES * 60 - 1) % (DAY_MINUTES * 60) + 1 }
-    return wait * 1000L + 3_000
+    val zone = ZoneId.systemDefault()
+    val start = now.atZone(zone).toInstant()
+    val today = now.toLocalDate()
+    val waitMs = times.minOf { minute ->
+        val sameDay = today.atStartOfDay().plusMinutes(minute.toLong())
+        val target = if (sameDay > now) sameDay else today.plusDays(1).atStartOfDay().plusMinutes(minute.toLong())
+        Duration.between(start, target.atZone(zone).toInstant()).toMillis().coerceAtLeast(1L)
+    }
+    return waitMs + 3_000
 }
 
 private const val DAY_MINUTES = 24 * 60

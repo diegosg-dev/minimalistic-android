@@ -131,7 +131,7 @@ private fun Line(pkg: String, i: Int) = Row(Modifier.padding(vertical = 13.dp), 
 
 @Composable
 private fun ShortsScreen(app: AppEntry) = Box(Modifier.fillMaxSize().background(tint(app.pkg).copy(alpha = .35f)).background(Color(0x88000000)).pointerInput(Unit) { }) {
-    Label(Feed.inApp(app.pkg)!!.title, Modifier.align(Alignment.Center), size = 22.sp, weight = FontWeight.Medium)
+    Label(Feed.inApp(app.pkg)?.title ?: "Short videos", Modifier.align(Alignment.Center), size = 22.sp, weight = FontWeight.Medium)
     Column(Modifier.align(Alignment.BottomStart).padding(start = 18.dp, bottom = 50.dp).width(220.dp), Arrangement.spacedBy(10.dp)) { Bar(.5f, color = Color.White); Bar(.95f, color = Color(0x99FFFFFF)) }
     Label("‹  ${app.label}", Modifier.padding(top = 34.dp, start = 8.dp).quietClick { phone.go(null) }.padding(10.dp), size = 16.sp)
 }

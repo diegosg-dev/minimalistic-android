@@ -5,12 +5,16 @@ on:
     branches: [main]
     paths:
       - "web-demo/beta/**"
+      - "web-demo/build.py"
       - "server/**"
+      - "website/*.js"
       - ".github/workflows/server-tests.yml"
   pull_request:
     paths:
       - "web-demo/beta/**"
+      - "web-demo/build.py"
       - "server/**"
+      - "website/*.js"
       - ".github/workflows/server-tests.yml"
   workflow_dispatch:
 
@@ -34,4 +38,7 @@ jobs:
           node --test web-demo/beta/server.test.mjs server/server.test.mjs
           node --check web-demo/beta/test.js
           node --check web-demo/beta/server.mjs
+          node --check server/server.mjs
+          node --check website/scene.js
+          node --check website/signup.js
           python3 -m py_compile web-demo/build.py web-demo/beta/build.py

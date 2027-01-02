@@ -17,6 +17,8 @@ on:
       - "!app/src/main/res/drawable/*launcher*.xml"
       - "app/src/main/res/font/figtree.ttf"
       - "app/src/main/assets/licenses/figtree-OFL.txt"
+      - "website/favicon.svg"
+      - "website/screens/**"
       - "gradle.properties"
       - ".github/workflows/web-demo.yml"
   pull_request:
@@ -34,6 +36,8 @@ on:
       - "!app/src/main/res/drawable/*launcher*.xml"
       - "app/src/main/res/font/figtree.ttf"
       - "app/src/main/assets/licenses/figtree-OFL.txt"
+      - "website/favicon.svg"
+      - "website/screens/**"
       - "gradle.properties"
       - ".github/workflows/web-demo.yml"
   workflow_dispatch:
@@ -72,7 +76,7 @@ jobs:
               full=true
               changed=""
             fi
-            if [ "$full" = "false" ] && printf '%s\n' "$changed" | grep -Ev '^web-demo/beta/server(\.test)?\.mjs$' | grep -Eq '^(web-demo/beta/|web-demo/src/jsMain/|web-demo/src/webMain/kotlin/shim/Shim\.kt$|web-demo/page\.html$|web-demo/build\.gradle\.kts$|web-demo/gradle/|web-demo/webpack\.config\.d/|\.github/workflows/web-demo\.yml$)'; then
+            if [ "$full" = "false" ] && printf '%s\n' "$changed" | grep -Ev '^web-demo/beta/server(\.test)?\.mjs$' | grep -Eq '^(web-demo/beta/|web-demo/src/jsMain/|web-demo/src/webMain/|web-demo/build\.py$|web-demo/page\.html$|web-demo/build\.gradle\.kts$|web-demo/gradle/|web-demo/webpack\.config\.d/|website/favicon\.svg$|website/screens/|gradle\.properties$|\.github/workflows/web-demo\.yml$)'; then
               full=true
             fi
           fi
@@ -89,7 +93,9 @@ jobs:
           path: |
             ~/.gradle/nodejs
             ~/.gradle/yarn
-          key: ${{ runner.os }}-web-demo-js-tools-${{ hashFiles('web-demo/build.gradle.kts') }}
+          key: ${{ runner.os }}-web-demo-js-tools-${{ hashFiles('web-demo/build.gradle.kts', 'web-demo/kotlin-js-store/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-web-demo-js-tools-
       - name: Cache Binaryen toolchain (full build)
         if: steps.mode.outputs.full == 'true'
         uses: actions/cache@v6

@@ -43,6 +43,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -57,7 +58,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -107,8 +110,15 @@ fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
 fun <T : Any> CenterCard(value: T?, onDismiss: () -> Unit, content: @Composable (T) -> Unit) {
     var last by remember { mutableStateOf(value) }
     if (value != null) last = value
-    // A tap while the card is already leaving must not close what is under it.
+    LaunchedEffect(value) {
+        if (value == null) {
+            delay(180)
+            last = null
+        }
+    }
+    // A tap while the card is already leaving must not close what is under it or fire card buttons again.
     val dismiss by rememberUpdatedState { if (value != null) onDismiss() }
+    val active by rememberUpdatedState(value != null)
     AnimatedVisibility(value != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
         Box(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
@@ -122,7 +132,15 @@ fun <T : Any> CenterCard(value: T?, onDismiss: () -> Unit, content: @Composable 
             enter = fadeIn(tween(200)) + scaleIn(spring(Spring.DampingRatioNoBouncy, 400f), 0.94f),
             exit = fadeOut(tween(130)) + scaleOut(tween(160), 0.97f),
         ) {
-            CardFrame(Modifier.cardMargins()) { last?.let { key(it) { content(it) } } }
+            val blockExiting = Modifier.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (!active) event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+            CardFrame(Modifier.cardMargins().then(blockExiting)) { last?.let { key(it) { content(it) } } }
         }
     }
 }

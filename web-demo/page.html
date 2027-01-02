@@ -231,17 +231,24 @@ draw()
 // ---- The mouse is a finger: Compose only scrolls and flings for touch ----
 let finger = null
 const canvas = () => $('screen').firstElementChild?.querySelector('*')?.shadowRoot?.querySelector('canvas') ?? [...$('screen').querySelectorAll('*')].map(e => e.shadowRoot?.querySelector('canvas')).find(Boolean)
+addEventListener('blur', () => {
+  if (finger === null) return
+  const c = canvas()
+  if (c) c.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, composed: true, cancelable: true, pointerId: finger, pointerType: 'touch', isPrimary: true, button: 0, buttons: 0, pressure: 0 }))
+  finger = null
+})
 for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) document.addEventListener(type, e => {
   if (!e.isTrusted || e.pointerType !== 'mouse') return
   const over = $('screen').contains(e.target)
   if (!over && finger === null) return
   if (over || finger !== null) e.stopImmediatePropagation()
   const c = canvas()
-  if (!c) return
+  if (!c) { if (type === 'pointerup' || type === 'pointercancel') finger = null; return }
   if (type === 'pointerdown') { if (e.button) return; finger = e.pointerId }
   if (finger === null) return
-  c.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, cancelable: true, pointerId: e.pointerId, pointerType: 'touch', isPrimary: true, clientX: e.clientX, clientY: e.clientY, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : .5 }))
-  if (type === 'pointerup' || type === 'pointercancel') finger = null
+  const effective = (type === 'pointermove' && e.buttons === 0) ? 'pointercancel' : type
+  c.dispatchEvent(new PointerEvent(effective, { bubbles: true, composed: true, cancelable: true, pointerId: e.pointerId, pointerType: 'touch', isPrimary: true, clientX: e.clientX, clientY: e.clientY, button: effective === 'pointermove' ? -1 : 0, buttons: (effective === 'pointerup' || effective === 'pointercancel') ? 0 : 1, pressure: (effective === 'pointerup' || effective === 'pointercancel') ? 0 : .5 }))
+  if (effective === 'pointerup' || effective === 'pointercancel') finger = null
 }, true)
 
 // ---- The app travels inside this page ----

@@ -602,4 +602,54 @@ class RulesTest {
         assertEquals(Prompt.Ask("ig"), restored.opening("ig", 241 * minute, limits))
         assertEquals(Friction(60, 60, rest = 240), Friction(120, 120, rest = 500).checked())
     }
+
+    @Test fun watchedSitesCountTowardBrowserDailyBudgetWithoutDoubleCounting() {
+        val chrome = "com.android.chrome"
+        val site = "web:reddit.com"
+        val log = UsageLog()
+        log.onFront(site, 0, "2026-12-25", owner = chrome)
+        log.settle(10 * minute, "2026-12-25")
+        assertEquals(10 * minute, log.today.ms)
+        assertEquals(10 * minute, log.today.msOf(site))
+        assertEquals(10 * minute, log.today.msOf(chrome))
+        val both = Rules(timed = setOf(chrome, site), budgets = mapOf(chrome to 15), together = 15)
+        val limits = Limits(both, overlapMs = log.today::siteInBrowserMs) { log.today.msOf(it) }
+        assertEquals(5 * minute, limits.left(chrome))
+        assertEquals(5 * minute, limits.left(site))
+    }
+
+    @Test fun switchingBetweenSiteAndBrowserDoesNotSkipMandatoryBreak() {
+        val chrome = "com.android.chrome"
+        val site = "web:x.com"
+        val limits = Limits(Rules(timed = setOf(chrome, site), block = true, friction = Friction(rest = 15)), at = at("2026-12-25T10:00"))
+        val t = SessionTracker()
+        t.start(chrome, 0, 5)
+        t.start(site, 0, 10)
+        t.onForeground(chrome, 0)
+        t.onForeground(site, minute, owner = chrome)
+        // Return to Chrome right after Chrome's 5-minute session expired while the user was still in it.
+        t.onForeground(chrome, 5 * minute + 10)
+        assertTrue(t.prompt(5 * minute + 10, limits) is Prompt.Blocked)
+    }
+
+    @Test fun zeroUsageDayDoesNotBreakWeekBackAndOvernightLockResetsVisit() {
+        val log = UsageLog()
+        log.onFront("ig", 0, "2026-12-25")
+        log.onFront(null, 2 * minute, "2026-12-25", paused = true) // screen off overnight
+        log.settle(10 * minute, "2026-12-26") // phone-free day starts
+        assertFalse(log.visiting("ig"))
+        log.settle(20 * minute, "2026-12-27") // 2026-12-26 had 0 usage, still archived
+        assertTrue(log.past.any { it.date == "2026-12-26" })
+        log.onFront("ig", 21 * minute, "2026-12-27")
+        assertEquals(1, log.of("ig").opens)
+    }
+
+    @Test fun expiredWantedSettlesBeforeNewRuleChangeAndSentinelsDoNotCountAsBudgets() {
+        val p = Prefs(slowToLoosen = true, timed = setOf("ig", "yt")).withRules(0) { it.toggledTimed("ig") }
+        val after = p.withRules(day + 100) { it.toggledTimed("yt") }
+        // ig's wait already expired, so it must stay untimed rather than being re-extended.
+        assertFalse("ig" in after.rules.timed)
+        assertTrue("yt" in after.rules.timed)
+        assertFalse(Rules(budgets = mapOf("ig" to Hours.DAY), opens = mapOf("ig" to Rules.ANY), together = Hours.DAY).hasBudgets)
+    }
 }

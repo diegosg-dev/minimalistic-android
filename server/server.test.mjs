@@ -84,3 +84,27 @@ test('waitlist server rate limits per IP and bounds the tries map size', async (
     await env.cleanup()
   }
 })
+
+test('waitlist server returns 413 cleanly on oversized POST payloads and creates missing data directory', async () => {
+  const env = await makeTempEnv()
+  const missingDataDir = path.join(env.dataDir, 'nested', 'missing')
+  const server = createWaitlistServer({
+    siteRoot: env.siteRoot,
+    dataDir: missingDataDir,
+    perHour: 10,
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+
+  try {
+    const oversized = await postForm(port, '/signup', 'a'.repeat(2500) + '@example.com', '198.51.100.50')
+    assert.equal(oversized.status, 413)
+
+    const valid = await postForm(port, '/signup', 'new@example.com', '198.51.100.51')
+    assert.equal(valid.status, 200)
+    await fsp.access(path.join(missingDataDir, 'signups.txt'))
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await env.cleanup()
+  }
+})

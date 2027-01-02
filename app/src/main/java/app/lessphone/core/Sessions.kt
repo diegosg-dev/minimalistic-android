@@ -42,6 +42,7 @@ class Limits(
     /** Milliseconds until a day with other limits begins, if there is one. */
     val dayEndsIn: Long? = null,
     private val extended: (String) -> Int = { 0 },
+    private val overlapMs: (String, String) -> Long = { _, _ -> 0L },
     val usedMs: (String) -> Long = { 0 },
 ) {
     private fun hoursOf(pkg: String) = if (pkg in exempt) emptyList() else rules.hours.filter { pkg in it.apps }
@@ -52,7 +53,9 @@ class Limits(
         if (rules.budget(pkg) == 0) return LocalDateTime.MAX
         val now = at ?: return null
         val zone = ZoneId.systemDefault()
-        val blocked = rules.blockedUntil[pkg]?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone) }?.takeIf { it > now }
+        val nowInstant = now.atZone(zone).toInstant()
+        val blocked = rules.blockedUntil[pkg]?.takeIf { Instant.ofEpochMilli(it) > nowInstant }
+            ?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone) }
         return (hoursOf(pkg).mapNotNull { it.endFor(now) } + listOfNotNull(blocked)).maxOrNull()
     }
 
@@ -86,14 +89,19 @@ class Limits(
         else if (minutes == 0) 0f else (left / (minutes * 60_000f)).coerceIn(0f, 1f)
         val own = ownLeft(pkg)
         val shared = sharedLeft(pkg)
-        return if (own != null && (shared == null || own <= shared)) share(own, rules.budget(pkg)) else share(shared, rules.together)
+        return if (own != null && (shared == null || own <= shared)) share(own, rules.budget(pkg))
+        else share(shared, rules.together?.takeIf { it < Hours.DAY })
     }
 
     private fun ownLeft(pkg: String): Long? = rules.budget(pkg)?.let { it * 60_000L - usedMs(pkg) }
 
-    /** What is left for all slowed apps together. Short videos are in the time of their app, so they count once. */
-    private fun sharedLeft(pkg: String): Long? = rules.together?.takeIf { pkg in rules.timed }?.let { most ->
-        most * 60_000L - (rules.timed - exempt).filter { ownerOf(it) == it || ownerOf(it) !in rules.timed }.sumOf(usedMs)
+    /** What is left for all slowed apps together. Short videos and watched sites in a browser count once. */
+    private fun sharedLeft(pkg: String): Long? = rules.together?.takeIf { it < Hours.DAY }?.takeIf { pkg in rules.timed }?.let { most ->
+        val active = (rules.timed - exempt).filter { ownerOf(it) == it || ownerOf(it) !in rules.timed }
+        val sites = active.filter { Site.of(it) != null }
+        val apps = active.filter { Site.of(it) == null }
+        val overlap = if (sites.isEmpty() || apps.isEmpty()) 0L else apps.sumOf { app -> sites.sumOf { site -> overlapMs(app, site) } }
+        most * 60_000L - (active.sumOf(usedMs) - overlap)
     }
 
     /** Whether another visit to [pkg] would be one too many. The last one that was allowed may go on. */
@@ -187,6 +195,7 @@ class SessionTracker(
     }
 
     private var enteredAt = 0L
+    private var withinEnteredAt = 0L
 
     /** The screen went dark. Whatever is in front afterwards has been come back to. */
     private var away = false
@@ -194,18 +203,43 @@ class SessionTracker(
     fun leftAlone() { away = true }
 
     fun onForeground(pkg: String, now: Long, owner: String = ownerOf(pkg)) {
-        if (pkg != foreground || away) enteredAt = now
+        val nextWithin = owner.takeIf { it != pkg }
+        val prevFg = foreground
+        val prevWithin = within
+        if (away) {
+            enteredAt = now
+            withinEnteredAt = now
+        } else {
+            val prevEnteredAt = enteredAt
+            val prevWithinEnteredAt = withinEnteredAt
+            val returnedToParent = nextWithin == null && pkg == prevWithin
+            if (pkg != prevFg) {
+                enteredAt = if (returnedToParent) prevWithinEnteredAt else now
+            }
+            withinEnteredAt = when {
+                nextWithin == null -> now
+                nextWithin == prevWithin -> prevWithinEnteredAt
+                nextWithin == prevFg -> prevEnteredAt
+                else -> now
+            }
+        }
         away = false
         foreground = pkg
-        within = owner.takeIf { it != pkg }
+        within = nextWithin
     }
 
+    private fun entered(pkg: String): Long = if (pkg == foreground) enteredAt else withinEnteredAt
+
     fun prompt(now: Long, limits: Limits): Prompt? = foreground?.let { key ->
-        if (away) { enteredAt = now; away = false }
+        if (away) {
+            enteredAt = now
+            withinEnteredAt = now
+            away = false
+        }
         // Both timers can expire in front of the user even though we can only show one question.
         for (pkg in setOfNotNull(key, within)) {
             val end = endsAt[pkg] ?: continue
-            if (enteredAt < end && end <= now && limits.timed(pkg)) ranOut[pkg] = end
+            if (entered(pkg) < end && end <= now && limits.timed(pkg)) ranOut[pkg] = end
         }
         promptFor(key, now, limits) ?: within?.let { promptFor(it, now, limits) }
     }
@@ -233,7 +267,7 @@ class SessionTracker(
             !limits.timed(pkg) -> null
             end == null || pause > 0 -> Prompt.Ask(pkg)
             // The time ran out while the user was here.
-            !reopening && enteredAt < end -> Prompt.TimeUp(pkg)
+            !reopening && entered(pkg) < end -> Prompt.TimeUp(pkg)
             // Closing and immediately reopening must not skip the extension delay.
             ranOut[pkg] == end && now - end < 60_000 -> Prompt.TimeUp(pkg)
             // It ran out while they were elsewhere, or long ago: this is a new visit.
@@ -287,6 +321,14 @@ class SessionTracker(
         val key = foreground ?: return null
         return setOfNotNull(key, within).mapNotNull { pkg ->
             listOfNotNull(remaining(pkg, now), limits.nextBudgetIn(pkg), limits.closesIn(pkg), limits.dayEndsIn).minOrNull()
+        }.minOrNull()
+    }
+
+    /** How long until a real session, daily budget, or closed-hours deadline ends for the app in front (for the 1-minute warning). */
+    fun nextLimitEnd(now: Long, limits: Limits): Long? {
+        val key = foreground ?: return null
+        return setOfNotNull(key, within).mapNotNull { pkg ->
+            listOfNotNull(remaining(pkg, now), limits.nextBudgetIn(pkg), limits.closesIn(pkg)).minOrNull()
         }.minOrNull()
     }
 

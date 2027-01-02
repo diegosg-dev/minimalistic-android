@@ -45,7 +45,9 @@ class LocalDate private constructor(val epochDay: Long) : Comparable<LocalDate> 
         fun now() = LocalDateTime.now().toLocalDate()
         fun parse(text: String): LocalDate {
             require(Regex("\\d{4}-\\d\\d-\\d\\d").matches(text)) { "Not a date: $text" }
-            return LocalDate((Js.parseUtc(text) / 86_400_000).toLong())
+            val ms = Js.parseUtc(text)
+            require(ms.isFinite() && Js.isoDate(ms) == text) { "Not a date: $text" }
+            return LocalDate((ms / 86_400_000).toLong())
         }
     }
 }
@@ -75,14 +77,20 @@ class LocalDateTime(private val day: Long, private val nanos: Long) : Comparable
     fun plusHours(n: Long) = plusMinutes(n * 60)
     fun atZone(zone: ZoneId) = ZonedDateTime(this)
     internal fun wallMs() = day * 86_400_000.0 + nanos / 1_000_000
-    internal fun minusTo(end: LocalDateTime) = (end.day - day) * 86_400_000L + (end.nanos - nanos) / 1_000_000
+    internal fun minusTo(end: LocalDateTime): Long {
+        val days = end.day - day
+        if (days > 100_000_000L) return Long.MAX_VALUE
+        if (days < -100_000_000L) return Long.MIN_VALUE
+        return days * 86_400_000L + (end.nanos - nanos) / 1_000_000
+    }
     override fun compareTo(other: LocalDateTime) = if (day != other.day) day.compareTo(other.day) else nanos.compareTo(other.nanos)
     override fun equals(other: Any?) = other is LocalDateTime && compareTo(other) == 0
     override fun hashCode() = 31 * day.hashCode() + nanos.hashCode()
-    override fun toString() = "${toLocalDate()}T${two(hour)}:${two(minute)}:${two(second)}"
+    override fun toString() = if (this == MAX) "+999999999-12-31T23:59:59.999999999" else "${toLocalDate()}T${two(hour)}:${two(minute)}:${two(second)}"
 
     companion object {
-        val MAX = LocalDateTime(365_000_000_000L, DAY_NANOS - 1)
+        // Keep well within JS Date (±1e8 days) and Long millisecond range.
+        val MAX = LocalDateTime(36_500_000L, DAY_NANOS - 1)
         fun ofInstant(at: Instant, zone: ZoneId): LocalDateTime {
             val wall = Js.toWall(at.ms.toDouble()).toLong()
             return LocalDateTime(wall.floorDiv(86_400_000L), wall.mod(86_400_000L) * 1_000_000)
@@ -96,9 +104,15 @@ class ZonedDateTime(private val local: LocalDateTime) {
     fun toLocalTime() = local.toLocalTime()
 }
 
-class Instant(internal val ms: Long) {
+class Instant(internal val ms: Long) : Comparable<Instant> {
     fun toEpochMilli() = ms
-    companion object { fun ofEpochMilli(ms: Long) = Instant(ms) }
+    override fun compareTo(other: Instant) = ms.compareTo(other.ms)
+    override fun equals(other: Any?) = other is Instant && ms == other.ms
+    override fun hashCode() = ms.hashCode()
+    companion object {
+        fun ofEpochMilli(ms: Long) = Instant(ms)
+        fun now() = Instant(System.currentTimeMillis())
+    }
 }
 
 /** There is only the zone of the browser. */
@@ -106,5 +120,8 @@ object ZoneId { fun systemDefault() = this }
 
 class Duration(private val ms: Long) {
     fun toMillis() = ms
-    companion object { fun between(a: LocalDateTime, b: LocalDateTime) = Duration(a.minusTo(b)) }
+    companion object {
+        fun between(a: LocalDateTime, b: LocalDateTime) = Duration(a.minusTo(b))
+        fun between(a: Instant, b: Instant) = Duration(b.ms - a.ms)
+    }
 }

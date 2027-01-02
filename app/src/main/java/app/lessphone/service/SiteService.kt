@@ -20,13 +20,22 @@ class SiteService : InsideService() {
         current = this
     }
 
+    private var cachedPrefs: app.lessphone.core.Prefs? = null
+    private var cachedLimited: Set<String> = emptySet()
+
     override fun watches(pkg: String?) = Browser.of(pkg) != null && limited().isNotEmpty()
 
-    private fun limited() = model.prefs.value.rules.limited.filterTo(HashSet()) { Site.of(it) != null }
+    private fun limited(): Set<String> {
+        val prefs = model.prefs.value
+        if (prefs === cachedPrefs) return cachedLimited
+        cachedPrefs = prefs
+        cachedLimited = prefs.rules.limited.filterTo(HashSet()) { Site.of(it) != null }
+        return cachedLimited
+    }
 
     override fun lookInto(root: AccessibilityNodeInfo, pkg: String) {
         val browser = Browser.of(pkg) ?: return
-        if (settling) return
+        if (settling || (leaving && !checkingBack)) return
         fun find(view: String) = root.findAccessibilityNodeInfosByViewId("$pkg:id/$view").orEmpty().firstOrNull { it.isVisibleToUser }
         val bar = browser.bars.firstNotNullOfOrNull(::find)
         read = bar != null
@@ -44,6 +53,8 @@ class SiteService : InsideService() {
     private var read = false
     /** A browser that has just come back may still draw its old tab for a moment. */
     private var settling = false
+    /** True only during an explicit [goBack] check while [leaving] is active. */
+    private var checkingBack = false
 
     /** [key] was open when the browser was left. Asked about only if it still is: a link may have opened another tab. */
     private fun lookAfresh(pkg: String, key: String) {
@@ -53,8 +64,10 @@ class SiteService : InsideService() {
         handler.postAtTime({
             settling = false
             look()
-            // Without an address bar in view it is still the same page.
-            if (!read) show(pkg, key)
+            // Without an address bar in view it is still the same page, provided the site is still limited
+            // and the browser is still the active window.
+            val front = rootInActiveWindow?.packageName?.toString()
+            if (!read && key in limited() && (front == null || front == pkg)) show(pkg, key)
         }, BACK, SystemClock.uptimeMillis() + SETTLES_MS)
     }
 
@@ -79,9 +92,14 @@ class SiteService : InsideService() {
         else if (front != null && front != packageName) return left()
         handler.postDelayed({
             read = false
-            look()
+            checkingBack = true
+            try {
+                look()
+            } finally {
+                checkingBack = false
+            }
             val still = rootInActiveWindow?.packageName?.toString() == pkg && (!read || showing[pkg] == key)
-            showing -= pkg
+            if (showing[pkg] == key) showing -= pkg
             if (still || front != pkg) goBack(pkg, key, tries - 1) else left()
         }, 700)
     }
@@ -101,7 +119,8 @@ class SiteService : InsideService() {
             )
         }.isSuccess
         handler.postDelayed({
-            if (home || !emptied) performGlobalAction(GLOBAL_ACTION_HOME)
+            val front = rootInActiveWindow?.packageName?.toString()
+            if ((home || !emptied) && (front == null || front == pkg || front == packageName)) performGlobalAction(GLOBAL_ACTION_HOME)
             left()
         }, 700)
     }
@@ -110,6 +129,8 @@ class SiteService : InsideService() {
         if (current !== this) return
         current = null
         leaving = false
+        settling = false
+        checkingBack = false
         if (showing.isEmpty()) return
         showing.clear()
         LessPhoneService.lookAgain()
@@ -138,6 +159,7 @@ class SiteService : InsideService() {
 
         /** [pkg] is in front again after another app, or after the home screen if not [fromApp]. */
         fun cameBack(pkg: String, fromApp: Boolean) {
+            current?.settled()
             cameFrom(fromApp)
             val key = showing.remove(pkg) ?: return
             current?.lookAfresh(pkg, key)
@@ -154,8 +176,22 @@ class SiteService : InsideService() {
             LessPhoneService.lookAgain()
         }
 
+        /** Clears any cached website for [pkg] without re-entering [LessPhoneService.lookAgain]. */
+        internal fun clearSilent(pkg: String) {
+            current?.settled()
+            showing -= pkg
+        }
+
         /** The limited website that is open in [pkg], if any. */
-        fun keyFor(pkg: String): String? = showing[pkg]
+        fun keyFor(pkg: String): String? {
+            val key = showing[pkg] ?: return null
+            val active = current?.limited()
+            if (active != null && key !in active) {
+                showing -= pkg
+                return null
+            }
+            return key
+        }
 
         /**
          * Leaves [key] in the browser it is open in: back to where it was opened from, or to an empty tab.

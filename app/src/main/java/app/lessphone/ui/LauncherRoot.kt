@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -221,7 +222,10 @@ private sealed interface Layer {
     data class AddSite(val use: SiteUse) : Panel
     data class TypeSite(val use: SiteUse) : Panel
     data class HoursTime(val key: String, val start: Boolean) : Panel
-    data class Delivery(val index: Int) : Panel
+    /** Not a data class: keeps TimeForm mounted when a delivery time crosses another in sorted order. */
+    class Delivery(initial: Int) : Panel {
+        var minute by mutableIntStateOf(initial)
+    }
     data class ArrivalOf(val app: AppItem) : Panel
     data class HeldItem(val item: Held) : Panel
     /** Not a data class: each attempt to loosen an active limit starts a fresh wait. */
@@ -266,6 +270,11 @@ fun LauncherRoot(
     var backupMessage by remember { mutableStateOf<Int?>(null) }
     /** Goes up whenever something outside the flows may have changed. */
     var visits by remember { mutableIntStateOf(0) }
+    var heldRevision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(prefs.quiet) {
+        kotlinx.coroutines.delay(600)
+        heldRevision++
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         visits++
@@ -411,10 +420,13 @@ fun LauncherRoot(
     // Only settings need this, so home does not work it out.
     val slowable by remember(catalog) { lazy { catalog.packages.map { it.entry.place }.toSet() - host.exempt } }
     // Home has nothing to go back to, but an app beside another home screen is left that way.
-    BackHandler(enabled = layers.isEmpty() && !(beside && prefs.setupStep == null)) {
+    BackHandler(enabled = layers.isEmpty() && !(beside && (prefs.setupStep == null || prefs.setupStep == SetupStep.Welcome))) {
         when (val step = prefs.setupStep) {
             null, SetupStep.Welcome -> if (panes.open) panes.animateTo(false) else unfolded = null
-            else -> host.update { it.atSetup(it.setupBefore(step, it.slowed(slowable).isNotEmpty())) }
+            else -> {
+                if (step == SetupStep.Distracting && beside && prefs.hints != null) host.update { it.finishSetup() }
+                else host.update { it.atSetup(it.setupBefore(step, it.slowed(slowable).isNotEmpty())) }
+            }
         }
     }
     // Settings are the first page now, not one on top of home.
@@ -489,36 +501,41 @@ fun LauncherRoot(
         layers.removeAll { it is Layer.PickApp || it is Layer.ActionFor }
     }
 
-    val keepStrict = { host.update { it.withoutWanted() } }
-    val homeActions = HomeActions(
-        launch = ::open,
-        options = ::options,
-        reorder = { order -> host.update { it.reordered(order) } },
-        trigger = ::perform,
-        editShortcut = { layers.add(Layer.ActionFor(it)) },
-        // Reached by holding an empty spot, so that needs no telling any more.
-        settings = { host.update { it.learned(Hint.HoldEmpty) }; layers.add(Layer.Settings) },
-        chooseApps = { layers.add(Layer.Sub(SettingsTarget.HomeApps)) },
-        openList = { panes.openWith(keyboard = prefs.listKeyboard) },
-        fillFolder = { layers.add(Layer.FolderApps(it.id)) },
-        closeFolder = { unfolded = null },
-    )
+    val keepStrict = remember(host) { { host.update { it.withoutWanted() } } }
+    class ActionBridge {
+        var open: (AppItem) -> Unit = {}
+        var options: (AppItem) -> Unit = {}
+        var perform: (Trigger) -> Unit = {}
+        var toggleSlow: (String) -> Unit = {}
+        var custom: (Custom) -> Unit = {}
+        var setup: (SetupStep) -> Unit = {}
+        var finish: () -> Unit = {}
+        var go: (SettingsTarget) -> Unit = {}
+        var strict: (((Rules) -> Rules)?) -> Unit = {}
+    }
+    val bridge = remember { ActionBridge() }
     fun setup(step: SetupStep) {
         val before = host.prefs.value
+        if (step == SetupStep.Welcome && before.keepHome && before.hints != null) {
+            host.update { it.finishSetup() }
+            return
+        }
         host.update { it.atSetup(step) }
         // On the way into the last step the swipes are tried, if there is a home screen to use them on.
         val arrives = step == SetupStep.Finish && before.setupStep != step
         if (arrives && !before.keepHome && before.practice().isNotEmpty()) layers.add(Layer.Practice)
     }
     fun finishSetup() = host.update { it.finishSetup() }
-    val setupActions = SetupActions(
-        go = ::setup, finish = ::finishSetup,
-        begin = { keep -> host.update { p -> p.copy(keepHome = keep).run { atSetup(setupSteps[1]) } } },
-        toggleHome = { app -> host.update { if (app.id in it.favourites) it.withoutFavourite(app.id) else it.withFavourite(app.id) } },
-        openFolder = { layers.add(Layer.FolderApps(it.id)) }, newFolder = { layers.add(Layer.FolderName(null)) },
-        toggleSlow = { toggleSlow(it.entry.place) },
-        custom = ::custom,
-        strict = { strict ->
+    SideEffect {
+        bridge.open = ::open
+        bridge.options = ::options
+        bridge.perform = ::perform
+        bridge.toggleSlow = ::toggleSlow
+        bridge.custom = ::custom
+        bridge.go = ::go
+        bridge.setup = ::setup
+        bridge.finish = ::finishSetup
+        bridge.strict = { strict ->
             val apps = host.prefs.value.slowed(slowable)
             changeLimitsWith(after = {
                 if (strict == null) host.update { it.copy(picked = apps) }
@@ -527,11 +544,37 @@ fun LauncherRoot(
                 } else SetupStep.Access
                 setup(next)
             }) { if (strict == null) it.copy(timed = emptySet()) else strict(it.copy(timed = apps)) }
-        },
-        openAccess = host::openAccessSettings, appInfo = host::showOwnInfo,
-        makeHome = host::requestDefaultHome, homeSettings = host::openHomeSettings,
-        edit = { layers.add(Layer.ActionFor(it)) }, open = ::go, practice = { layers.add(Layer.Practice) },
-    )
+        }
+    }
+    val homeActions = remember(host, panes, bridge) {
+        HomeActions(
+            launch = { bridge.open(it) },
+            options = { bridge.options(it) },
+            reorder = { order -> host.update { it.reordered(order) } },
+            trigger = { bridge.perform(it) },
+            editShortcut = { layers.add(Layer.ActionFor(it)) },
+            // Reached by holding an empty spot, so that needs no telling any more.
+            settings = { host.update { it.learned(Hint.HoldEmpty) }; layers.add(Layer.Settings) },
+            chooseApps = { layers.add(Layer.Sub(SettingsTarget.HomeApps)) },
+            openList = { panes.openWith(keyboard = host.prefs.value.listKeyboard) },
+            fillFolder = { layers.add(Layer.FolderApps(it.id)) },
+            closeFolder = { unfolded = null },
+        )
+    }
+    val setupActions = remember(host, bridge) {
+        SetupActions(
+            go = { bridge.setup(it) }, finish = { bridge.finish() },
+            begin = { keep -> host.update { p -> p.copy(keepHome = keep).run { atSetup(setupSteps[1]) } } },
+            toggleHome = { app -> host.update { if (app.id in it.favourites) it.withoutFavourite(app.id) else it.withFavourite(app.id) } },
+            openFolder = { layers.add(Layer.FolderApps(it.id)) }, newFolder = { layers.add(Layer.FolderName(null)) },
+            toggleSlow = { bridge.toggleSlow(it.entry.place) },
+            custom = { bridge.custom(it) },
+            strict = { bridge.strict(it) },
+            openAccess = host::openAccessSettings, appInfo = host::showOwnInfo,
+            makeHome = host::requestDefaultHome, homeSettings = host::openHomeSettings,
+            edit = { layers.add(Layer.ActionFor(it)) }, open = { bridge.go(it) }, practice = { layers.add(Layer.Practice) },
+        )
+    }
     val limitsOff = !accessEnabled && prefs.rules.limited.isNotEmpty()
     val limitNotice = when {
         limitsOff -> Notice(stringResource(R.string.limits_off), ::needAccess)
@@ -559,7 +602,7 @@ fun LauncherRoot(
         val underneath = if (layers.isEmpty() && prefs.setupStep == null) Modifier else Modifier.clearAndSetSemantics { }
         Box(Modifier.fillMaxSize().background(Ink.back)) {
             // Minutes left only need to be right to the minute, so the clock's own tick is enough.
-            val left = remember(info.time, visits, catalog.favourites) {
+            val left = remember(info.time, visits, catalog.favourites, prefs.blockedUntil) {
                 catalog.favourites.flatMap { it.inside ?: listOf(it) }.mapNotNull { app -> host.sessionLeft(app.entry.place)?.let { app.entry.place to it } }.toMap()
             }
             val leftText = left.mapValues { stringResource(R.string.left_short, ((it.value + 59_999) / 60_000).toInt()) }
@@ -567,7 +610,7 @@ fun LauncherRoot(
                 if (usageDay.date == host.today().toString()) usageDay else Day()
             } else null
             // A name on home is lit as far as there is time left for it today.
-            val shares = remember(today, prefs.rules, catalog.favourites) {
+            val shares = remember(today, info.date, prefs.rules, catalog.favourites) {
                 if (today == null) emptyMap() else catalog.favourites.flatMap { it.inside ?: listOf(it) }
                     .mapNotNull { app -> host.timeLeft(app)?.let { app.entry.place to it } }.toMap()
             }
@@ -652,7 +695,7 @@ fun LauncherRoot(
                     )
                     Layer.Practice -> PracticePage(prefs, catalog::nameOf, ::back)
                     is Layer.Setup -> SetupPage(
-                        shown.step, prefs, catalog, slowable, accessEnabled, isDefaultHome, remember { host.isProtected() }, setupActions,
+                        shown.step, prefs, catalog, slowable, accessEnabled, isDefaultHome, remember(visits) { host.isProtected() }, setupActions,
                     )
                     is Layer.Sub -> when (shown.target) {
                         SettingsTarget.Gestures -> GesturesPage(prefs, catalog, host::update, { layers.add(Layer.ActionFor(it)) }, ::back)
@@ -676,7 +719,7 @@ fun LauncherRoot(
                             onBlocked = { layers.add(Layer.Block(it.name, setOf(it.entry.pkg))) },
                             onEdit = { layers.add(Layer.HoursEdit(it.key)) },
                             onAdd = { idea ->
-                                val key = "h${System.currentTimeMillis()}"
+                                val key = "h${host.now()}"
                                 // An idea comes with the apps that are slowed down, or would be.
                                 val hours = idea?.copy(key = key, apps = prefs.slowed(slowable)) ?: Hours(key)
                                 changeLimits { it.copy(hours = it.hours + hours) }
@@ -705,10 +748,14 @@ fun LauncherRoot(
                         SettingsTarget.MoreLimits -> MoreLimitsPage(prefs, changeLimits, ::custom, keepStrict, ::back)
                         SettingsTarget.SlowApps -> {
                             val first = remember { prefs.slowed(slowable) }
-                            val sites = catalog.sites(prefs.slowed(slowable) + first)
-                            val apps = sites + remember(catalog) { catalog.packages.filter { it.entry.pkg !in host.exempt }.sortedBy { it.entry.place !in first } }
+                            val slowedNow = prefs.slowed(slowable)
+                            val sites = remember(catalog, slowedNow, first) { catalog.sites(slowedNow + first) }
+                            val apps = remember(catalog, sites, first) {
+                                (sites + catalog.feeds + catalog.packages.filter { it.entry.pkg !in host.exempt })
+                                    .sortedBy { it.entry.place !in first }
+                            }
                             PickAppsPage(
-                                stringResource(R.string.add_app), null, apps, { it.entry.place in prefs.slowed(slowable) }, true, { toggleSlow(it.entry.place) }, { back(); slowIfWaiting() },
+                                stringResource(R.string.add_app), null, apps, { it.entry.place in slowedNow }, true, { toggleSlow(it.entry.place) }, { back(); slowIfWaiting() },
                                 extra = stringResource(R.string.add_site) to { layers.add(Layer.AddSite(SiteUse.Slow)) },
                             )
                         }
@@ -720,19 +767,23 @@ fun LauncherRoot(
                             },
                             onWeek = { go(SettingsTarget.Week) }, ::back,
                         )
-                        SettingsTarget.Week -> remember(visits) { host.review().week }?.let { WeekPage(it, catalog, ::back) }
+                        SettingsTarget.Week -> {
+                            val week = remember(visits) { host.review().week }
+                            if (week != null) WeekPage(week, catalog, ::back)
+                            else LaunchedEffect(shown) { layers.remove(shown) }
+                        }
                         SettingsTarget.Quiet -> QuietPage(
-                            prefs.quiet, prefs.dots, quietAllowed, remember(visits, info.time) { host.held().size }, catalog, home = !beside,
+                            prefs.quiet, prefs.dots, quietAllowed, remember(visits, info.time, heldRevision) { host.held().size }, catalog, home = !beside,
                             onSwitch = { on -> if (on) withQuiet { changeQuiet { it.copy(on = true) } } else changeQuiet { it.copy(on = false) } },
                             onDots = { on ->
                                 if (on) withQuiet { host.update { it.copy(dots = true) }; host.dotsChanged() }
                                 else { host.update { it.copy(dots = false) }; host.dotsChanged() }
                             },
-                            onTime = { layers.add(Layer.Delivery(prefs.quiet.times.indexOf(it))) },
+                            onTime = { layers.add(Layer.Delivery(it)) },
                             onAddTime = {
                                 val time = (0 until 24).map { (12 + it) % 24 * 60 }.first { it !in prefs.quiet.times }
                                 changeQuiet { it.copy(times = (it.times + time).sorted()) }
-                                layers.add(Layer.Delivery(host.prefs.value.quiet.times.indexOf(time)))
+                                layers.add(Layer.Delivery(time))
                             },
                             onOthers = { arrival -> changeQuiet { it.copy(others = arrival, apps = it.apps.filterValues { a -> a != arrival }) } },
                             onApps = { go(SettingsTarget.QuietApps) }, onInbox = { go(SettingsTarget.Inbox) },
@@ -740,10 +791,10 @@ fun LauncherRoot(
                             onAccess = { withQuiet { } }, ::back,
                         )
                         SettingsTarget.QuietApps -> QuietAppsPage(prefs.quiet, catalog, host.exempt, { layers.add(Layer.ArrivalOf(it)) }, ::back)
-                        SettingsTarget.Inbox -> InboxPage(remember(visits, info.time) { host.held() }, catalog, { layers.add(Layer.HeldItem(it)) }, ::back)
+                        SettingsTarget.Inbox -> InboxPage(remember(visits, info.time, heldRevision) { host.held() }, catalog, { layers.add(Layer.HeldItem(it)) }, ::back)
                         SettingsTarget.Hidden -> HiddenPage(catalog.hidden, ::options, ::back)
                         SettingsTarget.Permissions -> PermissionsPage(
-                            isDefaultHome, accessEnabled, shortsEnabled, sitesEnabled, quietAllowed, remember { host.isProtected() },
+                            isDefaultHome, accessEnabled, shortsEnabled, sitesEnabled, quietAllowed, remember(visits) { host.isProtected() },
                             host::openHomeSettings, { go(SettingsTarget.Access) },
                             { if (shortsEnabled) host.openAccessSettings() else needShorts() },
                             { if (sitesEnabled) host.openAccessSettings() else needSites() },
@@ -772,45 +823,51 @@ fun LauncherRoot(
                         SettingsTarget.About -> AboutPage(host::openPrivacy, host::contactSupport, ::back)
                         SettingsTarget.DefaultHome, SettingsTarget.Access -> Unit
                     }
-                    is Layer.FolderApps -> prefs.folder(shown.id)?.let { folder ->
-                        PickAppsPage(
+                    is Layer.FolderApps -> {
+                        val folder = prefs.folder(shown.id)
+                        if (folder != null) PickAppsPage(
                             folder.name, null, catalog.apps, { it.id in folder.apps }, folder.apps.size < Prefs.MAX_IN_FOLDER,
                             { app -> host.update { it.toggledInFolder(folder.id, app.id) } }, ::back,
                             extra = stringResource(R.string.remove_folder) to { layers.remove(shown); host.update { it.withoutFolder(folder.id) } }, onDone = ::back,
-                        )
+                        ) else LaunchedEffect(shown) { layers.remove(shown) }
                     }
-                    is Layer.HoursEdit -> prefs.chosen.hours.firstOrNull { it.key == shown.key }?.let { hours ->
-                        HoursEditPage(
+                    is Layer.HoursEdit -> {
+                        val hours = prefs.chosen.hours.firstOrNull { it.key == shown.key }
+                        if (hours != null) HoursEditPage(
                             hours, prefs, catalog, onChange = { next -> changeLimits { it.withHours(next) } },
                             onName = { layers.add(Layer.HoursName(hours.key)) },
                             onApps = { layers.add(Layer.HoursApps(hours.key)) }, onTime = { layers.add(Layer.HoursTime(hours.key, it)) },
                             onRemove = { changeLimitsWith(after = { layers.remove(shown) }) { r -> r.copy(hours = r.hours.filterNot { it.key == hours.key }) } },
                             keepStrict, ::back,
-                        )
+                        ) else LaunchedEffect(shown) { layers.remove(shown) }
                     }
-                    is Layer.HoursApps -> prefs.chosen.hours.firstOrNull { it.key == shown.key }?.let { hours ->
-                        // Yours first. Decided once, so rows never move under the finger.
-                        val first = remember { hours.apps }
-                        val sites = catalog.sites(prefs.chosen.limited + prefs.picked.orEmpty())
-                        val apps = remember(catalog, sites.size) {
-                            (sites + catalog.feeds + catalog.packages.filter { it.entry.pkg !in host.exempt }).sortedBy { it.entry.place !in first }
-                        }
-                        PickAppsPage(
-                            stringResource(R.string.closed_apps), null, apps, { it.entry.place in hours.apps }, true,
-                            { app ->
-                                val pkg = app.entry.place
-                                changeLimits { it.withHours(hours.copy(apps = if (pkg in hours.apps) hours.apps - pkg else hours.apps + pkg)) }
-                            }, ::back, extra = stringResource(R.string.add_site) to { layers.add(Layer.AddSite(SiteUse.In(hours.key))) },
-                        )
+                    is Layer.HoursApps -> {
+                        val hours = prefs.chosen.hours.firstOrNull { it.key == shown.key }
+                        if (hours != null) {
+                            // Yours first. Decided once, so rows never move under the finger.
+                            val first = remember(shown.key) { hours.apps }
+                            val siteKeys = prefs.chosen.limited + prefs.picked.orEmpty()
+                            val sites = remember(catalog, siteKeys) { catalog.sites(siteKeys) }
+                            val apps = remember(catalog, sites, first) {
+                                (sites + catalog.feeds + catalog.packages.filter { it.entry.pkg !in host.exempt }).sortedBy { it.entry.place !in first }
+                            }
+                            PickAppsPage(
+                                stringResource(R.string.closed_apps), null, apps, { it.entry.place in hours.apps }, true,
+                                { app ->
+                                    val pkg = app.entry.place
+                                    changeLimits { it.withHours(hours.copy(apps = if (pkg in hours.apps) hours.apps - pkg else hours.apps + pkg)) }
+                                }, ::back, extra = stringResource(R.string.add_site) to { layers.add(Layer.AddSite(SiteUse.In(hours.key))) },
+                            )
+                        } else LaunchedEffect(shown) { layers.remove(shown) }
                     }
                     is Layer.ActionFor -> ActionPage(
-                        shown.trigger, prefs, catalog, remember { host.browsers() }, { setAction(shown.trigger, it) }, { layers.add(Layer.PickApp(shown.trigger)) }, ::back,
+                        shown.trigger, prefs, catalog, remember(catalog, visits) { host.browsers() }, { setAction(shown.trigger, it) }, { layers.add(Layer.PickApp(shown.trigger)) }, ::back,
                     )
                     is Layer.PickApp -> PickAppPage(
                         shown.trigger, catalog.apps, prefs.action(shown.trigger).app,
                         { setAction(shown.trigger, Action(Act.App, it.id)) }, ::back,
                     )
-                    Layer.Access -> AccessPage(remember { host.isProtected() }, host::openAccessSettings, host::showOwnInfo, ::back)
+                    Layer.Access -> AccessPage(remember(visits) { host.isProtected() }, host::openAccessSettings, host::showOwnInfo, ::back)
                     Layer.ShortsAccess -> ShortsAccessPage(host::openAccessSettings, host::showOwnInfo, ::back)
                     Layer.SitesAccess -> SitesAccessPage(host::openAccessSettings, host::showOwnInfo, ::back)
                     Layer.QuietAccess -> QuietAccessPage(host::openQuietAccess, host::showOwnInfo, ::back)
@@ -829,6 +886,7 @@ fun LauncherRoot(
                         val valid = current == ask.prompt || ask.prompt is Prompt.TimeUp && current is Prompt.Ask
                         if (valid && host.startSession(pkg, seconds, extra = ask.prompt.pastLimit)) {
                             if (ask.prompt is Prompt.Ask) host.update { it.copy(lastMinutes = it.lastMinutes + (pkg to seconds / 60)) }
+                            layers.remove(ask)
                             host.launch(ask.app.entry)
                         } else {
                             layers.remove(ask)
@@ -861,17 +919,20 @@ fun LauncherRoot(
                         host.update { it.renamed(panel.app.id, name, panel.app.entry.label) }
                         layers.remove(panel)
                     }
-                    is Layer.FolderOptions -> catalog.find(panel.id)?.let { folder ->
-                        val places = blockable(folder.inside.orEmpty())
-                        FolderMenu(
-                            folder,
-                            onChoose = { layers.remove(panel); layers.add(Layer.FolderApps(panel.id)) },
-                            onBlock = if (places.isEmpty()) null else {
-                                { layers.remove(panel); layers.add(Layer.Block(folder.name, places)) }
-                            },
-                            onRename = { layers.remove(panel); layers.add(Layer.FolderName(panel.id)) },
-                            onRemove = { layers.remove(panel); host.update { it.withoutFolder(panel.id) } },
-                        )
+                    is Layer.FolderOptions -> {
+                        val folder = catalog.find(panel.id)
+                        if (folder != null) {
+                            val places = blockable(folder.inside.orEmpty())
+                            FolderMenu(
+                                folder,
+                                onChoose = { layers.remove(panel); layers.add(Layer.FolderApps(panel.id)) },
+                                onBlock = if (places.isEmpty()) null else {
+                                    { layers.remove(panel); layers.add(Layer.Block(folder.name, places)) }
+                                },
+                                onRename = { layers.remove(panel); layers.add(Layer.FolderName(panel.id)) },
+                                onRemove = { layers.remove(panel); host.update { it.withoutFolder(panel.id) } },
+                            )
+                        } else LaunchedEffect(panel) { layers.remove(panel) }
                     }
                     is Layer.FolderName -> {
                         val name = panel.id?.let { prefs.folder(it)?.name }.orEmpty()
@@ -881,7 +942,7 @@ fun LauncherRoot(
                             layers.remove(panel)
                             if (panel.id != null) host.update { p -> p.changedFolder(panel.id) { it.copy(name = chosen) } }
                             else {
-                                val folder = Folder("f${System.currentTimeMillis()}", chosen)
+                                val folder = Folder("f${host.now()}", chosen)
                                 host.update { it.withFolder(folder) }
                                 layers.add(Layer.FolderApps(folder.id))
                             }
@@ -902,11 +963,12 @@ fun LauncherRoot(
                         onClose = ::back,
                     )
                     is Layer.CustomTime -> CustomForm(panel.custom) { value -> layers.remove(panel); panel.custom.onSet(value) }
-                    is Layer.HoursName -> prefs.chosen.hours.firstOrNull { it.key == panel.key }?.let { hours ->
-                        RenameForm(stringResource(R.string.name), hours.name, hoursTitle(hours.copy(name = ""))) { typed ->
+                    is Layer.HoursName -> {
+                        val hours = prefs.chosen.hours.firstOrNull { it.key == panel.key }
+                        if (hours != null) RenameForm(stringResource(R.string.name), hours.name, hoursTitle(hours.copy(name = ""))) { typed ->
                             layers.remove(panel)
                             changeLimits { it.withHours(hours.copy(name = typed.trim())) }
-                        }
+                        } else LaunchedEffect(panel) { layers.remove(panel) }
                     }
                     is Layer.AddSite -> SiteForm(
                         when (val use = panel.use) {
@@ -927,28 +989,37 @@ fun LauncherRoot(
                             Site.typed(typed)?.let { use(Site.key(it), panel.use) }
                         }
                     }
-                    is Layer.HoursTime -> prefs.chosen.hours.firstOrNull { it.key == panel.key }?.let { hours ->
-                        TimeForm(
+                    is Layer.HoursTime -> {
+                        val hours = prefs.chosen.hours.firstOrNull { it.key == panel.key }
+                        if (hours != null) TimeForm(
                             stringResource(if (panel.start) R.string.closes else R.string.opens), if (panel.start) hours.start else hours.end,
                             onChange = { m -> changeLimits { it.withHours(if (panel.start) hours.copy(start = m) else hours.copy(end = m)) } },
-                        )
+                        ) else LaunchedEffect(panel) { layers.remove(panel) }
                     }
-                    is Layer.Delivery -> prefs.quiet.times.getOrNull(panel.index)?.let { time ->
-                        TimeForm(
+                    is Layer.Delivery -> {
+                        val time = panel.minute
+                        if (time in prefs.quiet.times) TimeForm(
                             stringResource(R.string.deliveries), time,
                             onChange = { m ->
-                                if (m !in prefs.quiet.times) {
-                                    val times = prefs.quiet.times.toMutableList().apply { set(panel.index, m) }.sorted()
-                                    changeQuiet { it.copy(times = times) }
-                                    // Times stay in order, so this one may have moved.
-                                    layers.remove(panel)
-                                    layers.add(Layer.Delivery(times.indexOf(m)))
+                                val others = prefs.quiet.times - time
+                                val day = Hours.DAY
+                                val delta = (m - time + day) % day
+                                val step = if (delta <= day / 2) delta else delta - day
+                                var target = m
+                                var guard = 0
+                                while (target in others && guard < day) {
+                                    target = (target + step + day) % day
+                                    guard++
+                                }
+                                if (target !in others) {
+                                    changeQuiet { it.copy(times = (others + target).sorted()) }
+                                    panel.minute = target
                                 }
                             },
                             onRemove = if (prefs.quiet.times.size < 2) null else {
                                 { layers.remove(panel); changeQuiet { it.copy(times = it.times - time) } }
                             },
-                        )
+                        ) else LaunchedEffect(panel) { layers.remove(panel) }
                     }
                     is Layer.ArrivalOf -> ArrivalForm(panel.app, prefs.quiet) { arrival -> changeQuiet { it.withArrival(panel.app.entry.pkg, arrival) } }
                     is Layer.HeldItem -> HeldMenu(

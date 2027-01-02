@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -59,12 +60,13 @@ private fun Scale.face(value: Int): Pair<String, String> = when {
 }
 
 /** Any time that is not among the few on offer. [button] says what will happen, with the time in it. */
+@Immutable
 class Custom(val title: String, val scale: Scale, val value: Int, val button: Int = R.string.set_to, val onSet: (Int) -> Unit)
 
 @Composable
 fun CustomForm(custom: Custom, onSet: (Int) -> Unit) {
     val steps = custom.scale.steps
-    var at by remember { mutableIntStateOf(steps.indexOfLast { it <= custom.value }.coerceAtLeast(0) + 1) }
+    var at by remember(custom) { mutableIntStateOf(steps.indexOfLast { it <= custom.value }.coerceAtLeast(0) + 1) }
     Column(Modifier.fillMaxWidth().padding(horizontal = Grid.edge).padding(top = 22.dp, bottom = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         CardTitle(custom.title, Modifier.padding(bottom = 18.dp))
         Dial(at, 208.dp, steps.size, steps.size, { custom.scale.face(steps[it - 1]) }) { at = it }

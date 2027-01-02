@@ -52,12 +52,31 @@ class Catalog(
 ) {
     private val byId = (all + folders).associateBy { it.id }
 
+    private val byPkg: Map<String, AppItem> by lazy {
+        val map = LinkedHashMap<String, AppItem>()
+        for (item in all) {
+            if (item.entry.shortcut != null) continue
+            val existing = map[item.entry.pkg]
+            // Prefer the personal-profile copy over a work or twin copy that may sort earlier after renaming.
+            if (existing == null || ((existing.entry.work || existing.entry.twin) && !item.entry.work && !item.entry.twin)) {
+                map[item.entry.pkg] = item
+            }
+        }
+        map
+    }
+
+    private val byPlace: Map<String, AppItem> by lazy {
+        val map = LinkedHashMap<String, AppItem>()
+        for (item in packages) if (item.entry.place !in map) map[item.entry.place] = item
+        map
+    }
+
     fun find(id: String?): AppItem? = byId[id]
 
     fun nameOf(id: String): String? = byId[id]?.name
 
     /** The app itself rather than one of its shortcuts. */
-    fun forPackage(pkg: String): AppItem? = all.firstOrNull { it.entry.pkg == pkg && it.entry.shortcut == null }
+    fun forPackage(pkg: String): AppItem? = byPkg[pkg]
 
     /** One row per package, for settings that apply to a whole app. */
     val packages: List<AppItem> by lazy { all.filter { it.entry.shortcut == null }.distinctBy { it.entry.pkg } }
@@ -69,7 +88,7 @@ class Catalog(
 
     /** The name for anything time can be spent in: an app, a [Feed] or a [Site]. */
     fun nameFor(key: String): String =
-        forPackage(key)?.name ?: Feed.of(key)?.title ?: Site.of(key)?.let { host -> packages.firstOrNull { it.entry.place == key }?.name ?: host } ?: key
+        forPackage(key)?.name ?: Feed.of(key)?.title ?: Site.of(key)?.let { host -> byPlace[key]?.name ?: host } ?: key
 
     /** The websites among [keys] as rows of their own, except those that are here as apps already. */
     fun sites(keys: Set<String>): List<AppItem> {

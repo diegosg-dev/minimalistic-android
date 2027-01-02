@@ -31,9 +31,15 @@ import java.time.format.DateTimeFormatter
 /** A minute of the day as the phone writes times. */
 @Composable
 fun minuteTime(minute: Int): String {
-    val locale = LocalConfiguration.current.locales[0]
-    val pattern = if (android.text.format.DateFormat.is24HourFormat(LocalContext.current)) "H:mm" else "h:mm a"
-    return LocalTime.of(minute / 60 % 24, minute % 60).format(DateTimeFormatter.ofPattern(pattern, locale))
+    val config = LocalConfiguration.current
+    val context = LocalContext.current
+    val formatter = remember(config, context) {
+        val locale = config.locales[0]
+        val pattern = if (android.text.format.DateFormat.is24HourFormat(context)) "H:mm" else "h:mm a"
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+    val safe = minute.mod(DAY)
+    return LocalTime.of(safe / 60, safe % 60).format(formatter)
 }
 
 /** Big, forgiving steps instead of a keyboard or a fiddly wheel. */

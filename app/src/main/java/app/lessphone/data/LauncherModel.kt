@@ -46,8 +46,10 @@ import app.lessphone.core.weekBack
 import app.lessphone.service.homePackage
 import app.lessphone.service.inCall
 import java.io.File
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +92,27 @@ class LauncherModel(
 
     private val knownApps = appsFile.read()
     private var entries: List<AppEntry> = knownApps.orEmpty()
+    private var indexedEntries: List<AppEntry>? = null
+    private var webAppPkgs: Set<String> = emptySet()
+    private var placeByPkg: Map<String, String> = emptyMap()
+    private var knownPkgs: Set<String> = emptySet()
+
+    private fun ensureIndexed() {
+        val list = entries
+        if (indexedEntries === list) return
+        val webs = HashSet<String>()
+        val places = HashMap<String, String>()
+        val pkgs = HashSet<String>(list.size)
+        for (entry in list) {
+            pkgs.add(entry.pkg)
+            if (entry.isWebApp) webs.add(entry.pkg)
+            if (entry.shortcut == null) places.putIfAbsent(entry.pkg, entry.place)
+        }
+        webAppPkgs = webs
+        placeByPkg = places
+        knownPkgs = pkgs
+        indexedEntries = list
+    }
 
     private val _prefs = MutableStateFlow(
         (prefsFile.read()?.checked() ?: Prefs()).settled(wallNow())
@@ -142,6 +165,7 @@ class LauncherModel(
     private var listedFor: Any? = null
 
     init {
+        ensureIndexed()
         // Only the very first start can tell, so it is written down at once.
         if (knownApps == null) prefsFile.save(_prefs.value)
         scope.launch(io) { storedPast.value }
@@ -155,27 +179,48 @@ class LauncherModel(
                 override fun onPackageChanged(pkg: String, user: UserHandle) = refresh()
                 override fun onPackagesAvailable(pkgs: Array<String>, user: UserHandle, replacing: Boolean) = refresh()
                 override fun onPackagesUnavailable(pkgs: Array<String>, user: UserHandle, replacing: Boolean) = refresh()
+                override fun onShortcutsChanged(packageName: String, shortcuts: MutableList<ShortcutInfo>, user: UserHandle) = refresh()
             },
             Handler(Looper.getMainLooper()),
         )
         scope.launch {
             for (request in refreshes) {
-                val source = withContext(Dispatchers.Default) { appSource() }
-                // Another phone app may have been chosen since.
-                foundExempt = withContext(Dispatchers.Default) { findExempt() }
-                val fresh = withContext(Dispatchers.Default) { queryApps() } ?: continue
+                val renamedBefore = _prefs.value.renamed
+                val snapshot = withContext(Dispatchers.Default) {
+                    val source = appSource()
+                    // Another phone app may have been chosen since.
+                    val exemptNow = findExempt()
+                    val fresh = queryApps()
+                    val sorted = if (fresh != null && fresh != entries) namedApps(fresh, renamedBefore) else null
+                    RefreshResult(source, exemptNow, fresh, sorted)
+                }
+                foundExempt = snapshot.exempt
+                val fresh = snapshot.fresh ?: continue
                 listedAt = SystemClock.elapsedRealtime()
-                listedFor = source
+                listedFor = snapshot.source
                 if (fresh == entries) continue
                 entries = fresh
+                ensureIndexed()
                 appsFile.save(fresh)
-                rename()
+                if (snapshot.sorted != null && _prefs.value.renamed == renamedBefore) {
+                    named = snapshot.sorted
+                    _catalog.value = build()
+                } else {
+                    rename()
+                }
                 // Limits from before the site was known.
                 for (app in fresh) if (app.site != null) update { it.moved(app.pkg, app.place) }
             }
         }
         refresh()
     }
+
+    private class RefreshResult(
+        val source: Any,
+        val exempt: Set<String>,
+        val fresh: List<AppEntry>?,
+        val sorted: List<app.lessphone.core.AppItem>?,
+    )
 
     /** Cheap to call often: requests are merged, and nothing changes if the list is the same. */
     fun refresh() {
@@ -267,7 +312,16 @@ class LauncherModel(
 
     private var webApp: String? = null
 
-    fun isWebApp(pkg: String): Boolean = entries.any { it.pkg == pkg && it.isWebApp }
+    fun isWebApp(pkg: String): Boolean {
+        ensureIndexed()
+        return pkg in webAppPkgs
+    }
+
+    /** Whether [pkg] is a known launchable app in any profile (personal, work, or twin). */
+    fun hasPackage(pkg: String): Boolean {
+        ensureIndexed()
+        return pkg in knownPkgs
+    }
 
     /** Android shows such an app for a moment before its browser takes over. */
     fun cameToFront(pkg: String) {
@@ -275,10 +329,16 @@ class LauncherModel(
     }
 
     /** Which one the browser is showing: the last that was opened, or the only one there is. */
-    fun webAppInFront(): String? = webApp?.takeIf(::isWebApp) ?: entries.filter { it.isWebApp }.map { it.pkg }.distinct().singleOrNull()
+    fun webAppInFront(): String? {
+        ensureIndexed()
+        return webApp?.takeIf(::isWebApp) ?: webAppPkgs.singleOrNull()
+    }
 
     /** What limits know [pkg] by. */
-    fun placeOf(pkg: String): String = entries.firstOrNull { it.pkg == pkg && it.shortcut == null }?.place ?: pkg
+    fun placeOf(pkg: String): String {
+        ensureIndexed()
+        return placeByPkg[pkg] ?: pkg
+    }
 
     /** The site of a web app, which it says itself. One that is only a part of a site stays an app of its own. */
     private fun siteOf(pkg: String): String? = runCatching {
@@ -291,12 +351,22 @@ class LauncherModel(
 
     fun limits(): Limits = limits(_prefs.value.rules)
 
-    private fun limits(rules: Rules) = Limits(
-        rules.on(day()), exempt, LocalDateTime.now(), { usage.of(it).opens }, usage::visiting,
-        extended = { usage.of(it).extended },
-        // Nobody else would look again when a day without a limit is over.
-        dayEndsIn = if (rules.weekend == Weekend()) null else Hours.DAY * 60_000L - sinceDayStart(),
-    ) { usage.today.msOf(it) }
+    private fun limits(rules: Rules): Limits {
+        val now = LocalDateTime.now()
+        val currentDay = day(rules.dayStart, now)
+        val dayEndsIn = if (rules.weekend == Weekend()) null else {
+            val zone = ZoneId.systemDefault()
+            val nextStart = currentDay.plusDays(1).atStartOfDay().plusMinutes(rules.dayStart.toLong())
+            Duration.between(now.atZone(zone).toInstant(), nextStart.atZone(zone).toInstant()).toMillis().coerceAtLeast(1L)
+        }
+        return Limits(
+            rules.on(currentDay), exempt, now, { usage.of(it).opens }, usage::visiting,
+            extended = { usage.of(it).extended },
+            // Nobody else would look again when a day without a limit is over.
+            dayEndsIn = dayEndsIn,
+            overlapMs = usage.today::siteInBrowserMs,
+        ) { usage.today.msOf(it) }
+    }
 
     /** Minutes left today before a limit by the day is reached, rounded up. */
     fun leftToday(pkg: String): Int? = limits().left(pkg)?.let { ((it + 59_999) / 60_000).toInt() }
@@ -332,14 +402,19 @@ class LauncherModel(
 
     fun onFront(pkg: String?, paused: Boolean = false, owner: String? = pkg?.let(::ownerOf)) {
         val counted = pkg?.takeIf { it != context.packageName }
-        saveUsage(usage.onFront(counted, SystemClock.elapsedRealtime(), today(), paused, sinceDayStart(), owner))
+        val (date, sinceStart) = dayClock()
+        saveUsage(usage.onFront(counted, SystemClock.elapsedRealtime(), date, paused, sinceStart, owner))
     }
 
-    fun settleUsage() = saveUsage(usage.settle(SystemClock.elapsedRealtime(), today(), sinceDayStart()))
+    fun settleUsage() {
+        val (date, sinceStart) = dayClock()
+        saveUsage(usage.settle(SystemClock.elapsedRealtime(), date, sinceStart))
+    }
 
     /** Counts up to now for a decision, without a write to disk. Whoever asks calls [onFront] right after, which saves it. */
     fun countUsage() {
-        if (usage.settle(SystemClock.elapsedRealtime(), today(), sinceDayStart())) dayEnded = true
+        val (date, sinceStart) = dayClock()
+        if (usage.settle(SystemClock.elapsedRealtime(), date, sinceStart)) dayEnded = true
     }
 
     private fun saveUsage(rolled: Boolean) {
@@ -373,12 +448,14 @@ class LauncherModel(
     }
 
     /** The day that counts right now: until the new one begins it is still yesterday. */
-    fun day(start: Int = _prefs.value.dayStart): LocalDate = LocalDateTime.now().minusMinutes(start.toLong()).toLocalDate()
+    fun day(start: Int = _prefs.value.dayStart, now: LocalDateTime = LocalDateTime.now()): LocalDate =
+        now.minusMinutes(start.toLong()).toLocalDate()
 
-    private fun today() = day().toString()
+    private fun dayClock(start: Int = _prefs.value.dayStart): Pair<String, Long> {
+        val shifted = LocalDateTime.now().minusMinutes(start.toLong())
+        return shifted.toLocalDate().toString() to shifted.toLocalTime().toNanoOfDay() / 1_000_000
+    }
 
-    private fun sinceDayStart() =
-        LocalDateTime.now().minusMinutes(_prefs.value.dayStart.toLong()).toLocalTime().toNanoOfDay() / 1_000_000
     private fun wallNow() = System.currentTimeMillis()
 
     private fun findExempt(): Set<String> = buildSet {
@@ -424,13 +501,13 @@ class LauncherModel(
 
     // ---- Shortcuts. Android only shares them with the current home screen app. ----
 
-    private fun shortcuts(user: UserHandle, flags: Int, pkg: String? = null): List<ShortcutInfo> = try {
+    private fun shortcuts(user: UserHandle, flags: Int, pkg: String? = null): List<ShortcutInfo>? = try {
         if (!launcherApps.hasShortcutHostPermission()) emptyList()
         else launcherApps.getShortcuts(ShortcutQuery().setQueryFlags(flags).setPackage(pkg), user).orEmpty()
     } catch (e: RuntimeException) {
         // Locked profile, or no longer the home app.
         Log.w("LessPhone", "Could not read shortcuts", e)
-        emptyList()
+        null
     }
 
     private fun ShortcutInfo.entry(serial: Long, work: Boolean) = AppEntry(
@@ -441,14 +518,14 @@ class LauncherModel(
 
     /** Web pages and the like that other apps placed on the home screen. */
     private fun pinned(profile: UserHandle, serial: Long, work: Boolean): List<AppEntry> =
-        shortcuts(profile, ShortcutQuery.FLAG_MATCH_PINNED).filter { it.isEnabled }.map { it.entry(serial, work) }
+        shortcuts(profile, ShortcutQuery.FLAG_MATCH_PINNED).orEmpty().filter { it.isEnabled }.map { it.entry(serial, work) }
 
     /** What an app offers on a long press, such as "New message". */
     fun shortcutsOf(app: AppEntry): List<AppEntry> {
         if (app.shortcut != null) return emptyList()
         val user = userManager.getUserForSerialNumber(app.user) ?: return emptyList()
         val flags = ShortcutQuery.FLAG_MATCH_DYNAMIC or ShortcutQuery.FLAG_MATCH_MANIFEST
-        return shortcuts(user, flags, app.pkg).filter { it.isEnabled }
+        return shortcuts(user, flags, app.pkg).orEmpty().filter { it.isEnabled }
             .sortedWith(compareBy<ShortcutInfo> { it.isDynamic }.thenBy { it.rank })
             .take(4).map { it.entry(app.user, app.work).copy(twin = app.twin) }
     }
@@ -464,7 +541,8 @@ class LauncherModel(
 
     fun unpin(app: AppEntry) {
         val user = userManager.getUserForSerialNumber(app.user) ?: return
-        val rest = shortcuts(user, ShortcutQuery.FLAG_MATCH_PINNED, app.pkg).map { it.id } - app.shortcut
+        val current = shortcuts(user, ShortcutQuery.FLAG_MATCH_PINNED, app.pkg) ?: return
+        val rest = current.map { it.id } - app.shortcut
         attempt { launcherApps.pinShortcuts(app.pkg, rest.filterNotNull(), user) }
         update { it.withoutFavourite(app.id) }
         refresh()
@@ -515,7 +593,7 @@ class LauncherModel(
         val allowed = if (extra) minOf(seconds, limits.extraMinutes(pkg) * 60) else seconds
         if (allowed <= 0) return false
         val duration = allowed * 1_000L
-        val closes = limits.closesIn(pkg)
+        val closes = if (extra) null else limits.closesIn(pkg)
         sessions.startMs(pkg, SystemClock.elapsedRealtime(), minOf(duration, closes ?: duration), if (extra) limits else null)
         saveSessions()
         if (extra) {
@@ -550,7 +628,8 @@ class LauncherModel(
         return BackupRestore(loosensActiveBlock { read.chosen }) {
             update { old ->
                 val next = old.withRules(wallNow()) { read.chosen }
-                read.with(next.rules).copy(wanted = next.wanted, wantedAt = next.wantedAt)
+                val restored = read.with(next.rules).copy(wanted = next.wanted, wantedAt = next.wantedAt)
+                if (old.setupStep == null) restored.finishSetup() else restored
             }
         }
     }

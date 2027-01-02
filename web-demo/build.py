@@ -85,7 +85,8 @@ def resources():
     out += ["class Icon(val width: Float, val paths: List<String>)", "internal val icons = listOf("]
     for p in icons:
         ps = list(ET.parse(p).getroot().iter("path"))
-        out += [f"    Icon({ps[0].get(a + 'strokeWidth')}f, listOf(" + ", ".join(kt(e.get(a + "pathData")) for e in ps) + ")),"]
+        sw = ps[0].get(a + 'strokeWidth') or '1.75'
+        out += [f"    Icon({sw}f, listOf(" + ", ".join(kt(e.get(a + "pathData")) for e in ps) + ")),"]
     out += [")"]
     font = (main / "res/font/figtree.ttf").read_bytes()
     # Strings have a limit in the compiler, so the font travels in the page and is handed over at the start.
@@ -100,7 +101,12 @@ def bundle(font):
     pack = lambda b: base64.b64encode(gzip.compress(b, 9, mtime=0)).decode()
     page = (here / "page.html").read_text()
     page = page.replace("/*{{FONT_CSS}}*/", "@font-face{font-family:Figtree;font-weight:300 900;src:url(data:font/ttf;base64," + base64.b64encode(font).decode() + ")}")
-    data = [("lessphone.js", (dist / "lessphone.js").read_bytes())] + [(p.name, p.read_bytes()) for p in sorted(dist.glob("*.wasm"))]
+    tail_call_re = re.compile(
+        r'\(\.\.\.([a-zA-Z_$][\w$]*)\)=>\(([a-zA-Z_$][\w$]*=[a-zA-Z_$][\w$]*\._\.[a-zA-Z_$][\w$]*)\)\(\.\.\.\1\)'
+    )
+    js_text = (dist / "lessphone.js").read_text()
+    js_patched = tail_call_re.sub(r'(...\1)=>{try{return(\2)(...\1)}catch(e){throw e}}', js_text).encode()
+    data = [("lessphone.js", js_patched)] + [(p.name, p.read_bytes()) for p in sorted(dist.glob("*.wasm"))]
     blobs = "\n".join(f'<script type="text/plain" data-file="{n}">{pack(b)}</script>' for n, b in data)
     page = once(page, "<!--{{FILES}}-->", blobs, "page.html")
     out = here / "lessphone-demo.html"

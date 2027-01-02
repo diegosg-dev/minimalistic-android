@@ -509,7 +509,7 @@
     <string name="keep_home_note">Seulement les pauses et les limites, avec l’écran d’accueil que vous utilisez déjà. C’est nouveau et encore à l’essai.</string>
     <string name="keep_home_pick">LessPhone est encore votre écran d’accueil</string>
     <string name="keep_home_pick_note">Choisissez celui que vous voulez utiliser dans la liste d’Android.</string>
-    <string name="keep_home_access">Vous gardez votre propre écran d’accueil : sans cet accès, aucune pause ni limite ne fonctionne.</string>
+    <string name="keep_home_access">Vous gardez votre propre écran d’accueil\u00A0: sans cet accès, aucune pause ni limite ne fonctionne.</string>
     <string name="keep_home_done_note">Votre écran d’accueil reste tel quel. Ouvrez LessPhone comme n’importe quelle appli pour changer vos limites ou voir votre temps d’écran.</string>
     <string name="keep_home_more">Dans LessPhone, si vous en voulez plus</string>
     <string name="recommended">Recommandé</string>
@@ -528,7 +528,7 @@
     <string name="visits">Visites par jour</string>
     <string name="visits_note">Combien de fois chaque appli peut être ouverte. Revenir à une appli compte aussi comme une visite.</string>
     <string name="visits_are_up">Plus de visites aujourd’hui</string>
-    <string name="default_is_more">Par défaut : %1$d, selon « Plus de limites ».</string>
+    <string name="default_is_more">Par défaut\u00A0: %1$d, selon «\u00A0Plus de limites\u00A0».</string>
     <string name="adaptive">Pauses adaptatives</string>
     <string name="adaptive_note">Pour chaque appli distrayante, ajoutez 5 s par visite, 5 s par tranche de 15 min et 10 s par prolongation aujourd’hui. Maximum 2 min.</string>
     <string name="extra_time">Temps en plus</string>
@@ -536,7 +536,7 @@
     <string name="extensions_note">Chaque appli, site et fil de vidéos courtes a son propre compteur. Choisissez 0 pour désactiver le temps en plus, même pendant les heures bloquées.</string>
     <string name="extension_length">Durée par prolongation</string>
     <string name="extensions_off">Le temps en plus est désactivé.</string>
-    <string name="extensions_used">Plus de temps supplémentaire aujourd’hui.</string>
+    <string name="extensions_used">Plus de temps en plus aujourd’hui.</string>
     <plurals name="extensions_word" tools:ignore="ImpliedQuantity">
         <item quantity="one">prolongation</item>
         <item quantity="many">prolongations</item>
@@ -545,7 +545,7 @@
     <string name="growing">Pause plus longue à chaque visite</string>
     <string name="weekend">Le week-end</string>
     <string name="weekend_other">Différent le week-end</string>
-    <string name="on_weekends">week-end : %1$s</string>
+    <string name="on_weekends">week-end\u00A0: %1$s</string>
     <string name="same">Pareil</string>
     <string name="day_start">Un nouveau jour commence à</string>
     <string name="day_start_note">Les limites quotidiennes et le temps d’écran repartent alors de zéro. Après minuit, une soirée tardive compte encore pour le même jour.</string>

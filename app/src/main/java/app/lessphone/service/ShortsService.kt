@@ -27,6 +27,7 @@ class ShortsService : InsideService() {
     /** The player fills most of the window; a row of previews in a normal page does not. */
     private fun AccessibilityNodeInfo.hasPlayer(view: String): Boolean {
         val window = Rect().also(::getBoundsInScreen)
+        if (window.width() <= 0 || window.height() <= 0) return false
         return findAccessibilityNodeInfosByViewId(view).orEmpty().any { node ->
             val bounds = Rect().also(node::getBoundsInScreen)
             node.isVisibleToUser && bounds.height() > window.height() * 0.6f && bounds.width() > window.width() * 0.8f
@@ -36,11 +37,17 @@ class ShortsService : InsideService() {
     private fun back() {
         leaving = true
         // Once LessPhone's question is out of the way, Back belongs to the app again.
-        // [showing] is forgotten if another app has come to the front, and that one must not be sent back.
-        handler.postDelayed({ if (showing != null) performGlobalAction(GLOBAL_ACTION_BACK) }, 400)
+        // Only act when the feed's app is actually in front (not another app or system shade).
+        handler.postDelayed({
+            val active = showing
+            val front = rootInActiveWindow?.packageName?.toString()
+            if (active != null && (front == null || front == active.pkg)) performGlobalAction(GLOBAL_ACTION_BACK)
+        }, 400)
         handler.postDelayed({
             look()
-            if (showing != null) {
+            val active = showing
+            val front = rootInActiveWindow?.packageName?.toString()
+            if (active != null && (front == null || front == active.pkg)) {
                 goHome()
                 showing = null
             }
@@ -71,10 +78,11 @@ class ShortsService : InsideService() {
         }
 
         /** What time in [pkg] counts for right now: its short videos, or the app itself. */
-        fun keyFor(pkg: String): String {
-            // Another app came to the front; whatever was playing has to be seen again to count.
+        fun keyFor(pkg: String): String = showing?.key?.takeIf { showing?.pkg == pkg } ?: pkg
+
+        /** Another app came to the front; whatever was playing has to be seen again to count. */
+        fun clearForOther(pkg: String) {
             if (showing?.pkg != pkg) showing = null
-            return showing?.key ?: pkg
         }
 
         /** Leaves the short videos but not the app they are in. False if that is not possible. */
@@ -86,6 +94,7 @@ class ShortsService : InsideService() {
 }
 
 internal fun Context.hasAccessibility(service: Class<*>): Boolean {
+    if (Settings.Secure.getInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1) == 0) return false
     val name = ComponentName(this, service)
     return Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == name }

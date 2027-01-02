@@ -4,6 +4,7 @@ import android.content.pm.LauncherApps
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -41,7 +42,9 @@ class PinActivity : ComponentActivity() {
         // Nor may another app draw over it to have its shortcut added by a misled tap.
         window.decorView.filterTouchesWhenObscured = true
         keepUprightOnPhones()
-        enableEdgeToEdge()
+        val clear = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(clear, clear)
+        val label = (info.shortLabel ?: info.longLabel)?.toString()?.trim().orEmpty().ifEmpty { info.id }
         setContent {
             val prefs by model.prefs.collectAsState()
             LessPhoneTheme(prefs) {
@@ -49,7 +52,7 @@ class PinActivity : ComponentActivity() {
                     Modifier.fillMaxSize().background(Ink.back).safeDrawingPadding().readable().padding(horizontal = Grid.edge, vertical = 16.dp),
                     Arrangement.spacedBy(10.dp, androidx.compose.ui.Alignment.CenterVertically),
                 ) {
-                    Label((info.shortLabel ?: info.id).toString(), size = 32.sp, maxLines = 3, lineHeight = 40.sp)
+                    Label(label, size = 32.sp, maxLines = 3, lineHeight = 40.sp)
                     model.catalog.collectAsState().value.forPackage(info.`package`)?.let {
                         Label(it.name, Modifier.padding(bottom = 24.dp), color = Ink.dim)
                     }

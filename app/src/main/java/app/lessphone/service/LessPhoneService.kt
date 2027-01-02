@@ -50,6 +50,12 @@ class LessPhoneService : AccessibilityService() {
     private var atHome = false
     /** What each app was last showing, by package: a video that goes on in a small window belongs to that. */
     private val showed = HashMap<String, String>()
+    /** Cached activity classification to avoid repeated synchronous PackageManager IPCs. */
+    private val activityCache = HashMap<String, Boolean>()
+    /** Deadline timestamp (elapsedRealtime) for which a 1-minute warning is currently armed. */
+    private var armedWarnEnd: Long? = null
+    private var cachedHome: String? = null
+    private var cachedHomeAt = -HOME_CACHE_MS
 
     override fun onServiceConnected() {
         current = this
@@ -61,7 +67,11 @@ class LessPhoneService : AccessibilityService() {
         if (receiver != null) return
         receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_SCREEN_ON) model.catchUp()
+                if (intent.action == Intent.ACTION_SCREEN_ON || intent.action == Intent.ACTION_USER_PRESENT) {
+                    cachedHomeAt = -HOME_CACHE_MS
+                    model.catchUp()
+                    schedulePlaybackStops()
+                }
                 evaluate()
             }
         }.also {
@@ -80,20 +90,33 @@ class LessPhoneService : AccessibilityService() {
         val cls = event.className?.toString() ?: return
         if (cls == PauseActivity::class.java.name) return
         if (!isActivity(pkg, cls, event.isFullScreen)) return
-        front = if (isWebApp(pkg, cls)) model.webAppInFront() ?: pkg else pkg
+        val webApp = isWebApp(pkg, cls)
+        front = if (webApp) model.webAppInFront() ?: pkg else pkg
         callScreen = isCallScreen(cls)
         val back = pkg != browser
         val fromApp = back && browser != null && !atHome
         // Asks Android, so only when another app has come to the front.
-        if (back) atHome = pkg == packageName || pkg == homePackage() || pkg in builtInHomes
+        if (back) {
+            atHome = pkg == packageName || pkg == currentHome() || pkg in builtInHomes
+            ShortsService.clearForOther(pkg)
+        }
         browser = pkg
         model.cameToFront(pkg)
         // The website that was left open in a tab is not what is on the screen now, or perhaps not any more.
         if (cls == SiteService.SEARCH_PAGE) {
             if (back) SiteService.cameFrom(fromApp)
-            SiteService.show(pkg, null)
-        } else if (back) SiteService.cameBack(pkg, fromApp)
+            SiteService.clearSilent(pkg)
+        } else if (back && !webApp) SiteService.cameBack(pkg, fromApp)
         lookAgain()
+    }
+
+    private fun currentHome(): String? {
+        val now = SystemClock.elapsedRealtime()
+        if (now - cachedHomeAt >= HOME_CACHE_MS) {
+            cachedHome = homePackage()
+            cachedHomeAt = now
+        }
+        return cachedHome
     }
 
     private fun lookAgain() {
@@ -114,14 +137,23 @@ class LessPhoneService : AccessibilityService() {
     /** Keyboards, dialogs, menus and the notification shade also report window changes; skip those. */
     private fun isActivity(pkg: String, cls: String, fullScreen: Boolean): Boolean {
         if (pkg == "android" || pkg == "com.android.systemui") return false
-        return try {
+        val cacheKey = "$pkg/$cls"
+        activityCache[cacheKey]?.let { known ->
+            if (known) return true
+            return !cls.startsWith("android.") && !cls.startsWith("androidx.") && !isVisible(pkg) && (fullScreen || model.hasPackage(pkg))
+        }
+        val resolved = try {
             packageManager.getActivityInfo(ComponentName(pkg, cls), 0)
             true
         } catch (_: PackageManager.NameNotFoundException) {
-            // Either a plain window of a visible app, or an app that has no launcher icon. The second kind also
-            // has small windows over other apps, like Samsung's side panel, and those leave the app where it is.
-            fullScreen && !cls.startsWith("android.") && !cls.startsWith("androidx.") && !isVisible(pkg)
+            false
         }
+        if (activityCache.size >= 256) activityCache.clear()
+        activityCache[cacheKey] = resolved
+        if (resolved) return true
+        // Either a plain window of a visible app, or an app in another profile / without a launcher icon.
+        // Non-full-screen windows of another profile's launchable app (e.g. split-screen work profile) still count.
+        return !cls.startsWith("android.") && !cls.startsWith("androidx.") && !isVisible(pkg) && (fullScreen || model.hasPackage(pkg))
     }
 
     private fun isVisible(pkg: String): Boolean = try {
@@ -135,13 +167,15 @@ class LessPhoneService : AccessibilityService() {
     // separate from the foreground check, which is cancelled on every window change.
     private val playback = Handler(Looper.getMainLooper())
 
-    /** Stops what may no longer play, and looks again when the next session ends or closed hours begin. */
+    /** Stops what may no longer play, and looks again when the next session ends, daily budget expires, or closed hours begin. */
     private fun schedulePlaybackStops() {
         playback.removeCallbacksAndMessages(null)
         QuietService.stopPlayback()
         val now = SystemClock.elapsedRealtime()
         val limits = model.limits()
-        val next = limits.rules.limited.flatMap { listOfNotNull(model.sessions.remaining(it, now), limits.closesIn(it)) }.minOrNull() ?: return
+        val next = (limits.rules.limited.flatMap {
+            listOfNotNull(model.sessions.remaining(it, now), limits.nextBudgetIn(it), limits.closesIn(it))
+        } + listOfNotNull(limits.dayEndsIn)).minOrNull() ?: return
         playback.postDelayed(::schedulePlaybackStops, next + 20)
     }
 
@@ -159,20 +193,24 @@ class LessPhoneService : AccessibilityService() {
         if (!getSystemService(PowerManager::class.java).isInteractive ||
             getSystemService(KeyguardManager::class.java).isKeyguardLocked
         ) {
+            armedWarnEnd = null
             model.sessions.leftAlone()
             return covered()
         }
         if (PauseActivity.visible || leavingInside) return covered()
 
+        if (model.prefs.value.wanted != null) model.catchUp()
         val now = SystemClock.elapsedRealtime()
         model.countUsage()
         // Neither home (including Recents) nor a call should get a prompt, timeline or warning.
         if (atHome || callScreen || calls.now()) {
+            armedWarnEnd = null
             inFront()
             return false
         }
         val prompt = model.promptInFront(now)
         if (prompt != null) {
+            armedWarnEnd = null
             covered()
             if (prompt !is Prompt.Ask) {
                 QuietService.pausePlayback(if (Site.of(prompt.pkg) != null) browser.orEmpty() else ownerOf(prompt.pkg))
@@ -185,11 +223,22 @@ class LessPhoneService : AccessibilityService() {
             return false
         }
         inFront()
+        val limits = model.limits()
         val running = if (model.prefs.value.timeLine) model.sessions.running(now) else null
         if (running == null) line.hide() else line.show(running.first, running.second)
-        model.sessions.nextCheck(now, model.limits())?.let { left ->
+        model.sessions.nextCheck(now, limits)?.let { left ->
             handler.postDelayed(check, left + 20)
-            if (left > WARN_FROM_MS) handler.postDelayed(warn, left - 60_000)
+        }
+        val limitLeft = model.sessions.nextLimitEnd(now, limits)
+        if (limitLeft != null && limitLeft > 60_000L) {
+            val endAt = now + limitLeft
+            val keepArmed = armedWarnEnd != null && kotlin.math.abs(endAt - armedWarnEnd!!) < 10_000L
+            if (limitLeft > WARN_FROM_MS || keepArmed) {
+                armedWarnEnd = endAt
+                handler.postDelayed(warn, limitLeft - 60_000L)
+            }
+        } else {
+            armedWarnEnd = null
         }
         return true
     }
@@ -251,6 +300,7 @@ class LessPhoneService : AccessibilityService() {
 
         /** Short sessions end without a warning. */
         private const val WARN_FROM_MS = 100_000L
+        private const val HOME_CACHE_MS = 10_000L
 
         val isRunning: Boolean get() = current != null
 

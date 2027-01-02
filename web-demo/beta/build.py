@@ -147,19 +147,25 @@ const loadBundle = (file, engine) => new Promise((resolve, reject) => {{
 }})
 
 let triedFallback = false
-const startJs = () => loadBundle({json.dumps('lessphone-js.js' + qs)}, 'js').catch(fail)
+const startJs = () => {{
+  const scr = $('screen')
+  if (scr) for (const el of [...scr.children]) if (el.id !== 'wait') el.remove()
+  return loadBundle({json.dumps('lessphone-js.js' + qs)}, 'js').catch(fail)
+}}
 
-addEventListener('unhandledrejection', e => {{
-  if (!now) {{
-    if (!triedFallback && globalThis.lessphoneEngine === 'wasm') {{
-      triedFallback = true
-      console.warn('WasmJS failed, falling back to Kotlin/JS:', e.reason)
-      startJs()
-    }} else {{
-      fail(e.reason)
-    }}
+const handleStartupFailure = reason => {{
+  if (now) return
+  if (!triedFallback && globalThis.lessphoneEngine === 'wasm') {{
+    triedFallback = true
+    console.warn('WasmJS failed, falling back to Kotlin/JS:', reason)
+    startJs()
+  }} else {{
+    fail(reason)
   }}
-}})
+}}
+
+addEventListener('unhandledrejection', e => handleStartupFailure(e.reason))
+addEventListener('error', e => handleStartupFailure(e.error || e.message))
 
 if (isWebKit || !hasWasmGC) {{
   startJs()

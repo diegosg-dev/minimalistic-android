@@ -53,6 +53,7 @@ class TimeLine(private val service: AccessibilityService) {
         private val light = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(225, 255, 255, 255); strokeWidth = 2 * dp; strokeCap = Paint.Cap.ROUND }
         private var end = 0L
         private var whole = 1L
+        private val tick = Runnable { invalidate() }
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -61,10 +62,12 @@ class TimeLine(private val service: AccessibilityService) {
         fun run(left: Long, of: Long) {
             end = SystemClock.elapsedRealtime() + left
             whole = of.coerceAtLeast(1)
+            removeCallbacks(tick)
             invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
+            removeCallbacks(tick)
             val left = end - SystemClock.elapsedRealtime()
             if (left <= 0) return
             // Clear of the rounded corners of the screen.
@@ -74,7 +77,12 @@ class TimeLine(private val service: AccessibilityService) {
             canvas.drawLine(x - half, y, x + half, y, rim)
             canvas.drawLine(x - half, y, x + half, y, light)
             // Only when there is something new to see: the line loses about a pixel each time.
-            postInvalidateDelayed((whole / 400).coerceIn(100, 5_000))
+            postDelayed(tick, (whole / 400).coerceIn(100, 5_000))
+        }
+
+        override fun onDetachedFromWindow() {
+            removeCallbacks(tick)
+            super.onDetachedFromWindow()
         }
     }
 }

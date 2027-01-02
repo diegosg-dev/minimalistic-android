@@ -24,7 +24,8 @@ let index=0, active=0, topic='', still=false, custom='', entries={}, persistent=
 const key='lessphone-design-v1', idKey='lessphone-design-id-v1', tokenKey='lessphone-design-token-v1', nameKey='lessphone-design-name-v1', resetKey='lessphone-design-reset-v1'
 let sessionId='', editToken='', testerName='', saveTimer=0, saveStatus='', saveIsError=false, syncing=false, pendingSubmit=null, sessionReset=false, retryUntil=0
 try {
-  entries=JSON.parse(localStorage.getItem(key)||'{}')
+  const parsed=JSON.parse(localStorage.getItem(key)||'{}')
+  entries=(parsed && typeof parsed==='object' && !Array.isArray(parsed))?parsed:{}
   sessionId=localStorage.getItem(idKey)||''
   editToken=localStorage.getItem(tokenKey)||''
   if(!sessionId || !editToken){
@@ -50,6 +51,7 @@ try {
   }
 } catch {
   persistent=false
+  entries={}
   sessionId=''
   editToken=''
   sessionReset=false
@@ -128,7 +130,11 @@ $('tasks').onclick=()=>{
 }
 $('features').onclick=()=>display('panel')
 $('close').onclick=()=>sheet.close()
-sheet.addEventListener('click',e=>{if(e.target===sheet && e.clientY<sheet.getBoundingClientRect().top)sheet.close()})
+sheet.addEventListener('click',e=>{
+  if(e.target!==sheet) return
+  const r=sheet.getBoundingClientRect()
+  if(e.clientY<r.top || e.clientX<r.left || e.clientX>r.right) sheet.close()
+})
 function extra(name){
   custom=name
   $('tasks').textContent='Explore · '+name
@@ -144,6 +150,7 @@ $('sim').addEventListener('click',e=>{if(e.target.closest('[data-do]'))extra('Si
 for(const id of ['next','prev','show']) $(id).addEventListener('click',()=>extra(steps[at].t))
 for(const [id,title,action] of [['guide','Design tasks',()=>review(index)],['resume','Try on phone',()=>extra(steps[at].t)]]){
   const button=document.createElement('button')
+  button.id=id
   button.textContent=title
   button.onclick=action
   if(id==='guide') $('panel').prepend(button)
@@ -310,7 +317,9 @@ function clearLocalDraft(){
   $('comment').value=''
 }
 async function deleteAllNotes(){
+  if(syncing) return
   clearTimeout(saveTimer)
+  saveTimer=0
   const hadServer=Boolean(sessionId && editToken)
   if(hadServer){
     const waitMs=retryUntil-Date.now()
@@ -321,42 +330,45 @@ async function deleteAllNotes(){
       refresh()
       return
     }
+    syncing=true
     saveStatus='Deleting your notes from the beta server…'
     saveIsError=false
     refresh()
-    let res
     try{
-      res=await fetch('/api/feedback/'+encodeURIComponent(sessionId),{
-        method:'DELETE',
-        headers:{'X-Edit-Token':editToken}
-      })
-    }catch{
-      saveStatus='Offline—could not delete the server copy right now. Try again when online.'
-      saveIsError=true
-      refresh()
-      return
-    }
-    if(!res.ok && res.status!==403){
-      const data=await res.json().catch(()=>({}))
-      if(res.status===429){
-        const wait=Number(res.headers.get('Retry-After'))||60
-        retryUntil=Date.now()+wait*1000
-        saveStatus='Too many requests. Wait '+wait+'s before deleting.'
-      }else{
-        saveStatus=data.error||'Could not delete the server copy (HTTP '+res.status+'). Try again.'
+      let res
+      try{
+        res=await fetch('/api/feedback/'+encodeURIComponent(sessionId),{
+          method:'DELETE',
+          headers:{'X-Edit-Token':editToken}
+        })
+      }catch{
+        saveStatus='Offline—could not delete the server copy right now. Try again when online.'
+        saveIsError=true
+        return
       }
-      saveIsError=true
+      if(!res.ok && res.status!==403){
+        const data=await res.json().catch(()=>({}))
+        if(res.status===429){
+          const wait=Number(res.headers.get('Retry-After'))||60
+          retryUntil=Date.now()+wait*1000
+          saveStatus='Too many requests. Wait '+wait+'s before deleting.'
+        }else{
+          saveStatus=data.error||'Could not delete the server copy (HTTP '+res.status+'). Try again.'
+        }
+        saveIsError=true
+        return
+      }
+      const unverified=res.status===403
+      storeSession('','')
+      clearLocalDraft()
+      saveStatus=unverified
+        ?'Local notes cleared, but server deletion could not be verified. Email support@lessphone.app if you need a server copy removed.'
+        :'Your notes and beta server copy were deleted.'
+      saveIsError=unverified
+    }finally{
+      syncing=false
       refresh()
-      return
     }
-    const unverified=res.status===403
-    storeSession('','')
-    clearLocalDraft()
-    saveStatus=unverified
-      ?'Local notes cleared, but server deletion could not be verified. Email support@lessphone.app if you need a server copy removed.'
-      :'Your notes and beta server copy were deleted.'
-    saveIsError=unverified
-    refresh()
     return
   }
   clearLocalDraft()
@@ -368,8 +380,45 @@ function scheduleSave(){
   clearTimeout(saveTimer)
   if(sessionReset) return
   const delay=Math.max(AUTOSAVE_MS, retryUntil-Date.now())
-  saveTimer=setTimeout(()=>syncFeedback(false),delay)
+  saveTimer=setTimeout(()=>{ saveTimer=0; syncFeedback(false) },delay)
 }
+function flushPendingDraft(){
+  if(!saveTimer || syncing || sessionReset || retryUntil>Date.now()) return
+  if(!Object.keys(entries).length || validateDraft()) return
+  const payload={
+    tester:testerName,
+    engine:still?'screenshots':(globalThis.lessphoneEngine||'unknown'),
+    screen:window.innerWidth+'x'+window.innerHeight,
+    appVersion:appVersion,
+    buildSha:buildSha,
+    submitted:false,
+    entries
+  }
+  if(sessionId && editToken){ payload.id=sessionId; payload.editToken=editToken }
+  const body=JSON.stringify(payload)
+  if(new Blob([body]).size>60000) return
+  clearTimeout(saveTimer)
+  saveTimer=0
+  try{
+    fetch('/api/feedback',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body,
+      keepalive:true
+    }).then(res=>res.ok?res.json().catch(()=>null):null).then(data=>{
+      if(data && data.id && data.editToken) storeSession(data.id,data.editToken)
+      if(data){ saveStatus='Notes saved to the beta server.'; saveIsError=false; refresh() }
+    }).catch(()=>{})
+  }catch{}
+}
+addEventListener('pagehide',flushPendingDraft)
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden && saveTimer && !syncing && !sessionReset && retryUntil<=Date.now()){
+    clearTimeout(saveTimer)
+    saveTimer=0
+    syncFeedback(false)
+  }
+})
 function refresh(){
   const count=Object.keys(entries).length
   const noteLen=($('comment').value||'').length
@@ -435,13 +484,27 @@ if($('clearNotes')) $('clearNotes').onclick=()=>{
   }
 }
 $('copy').onclick=async()=>{
-  try{await navigator.clipboard.writeText(report());$('saved').textContent='Copied. Paste your notes into a message.'}
-  catch{$('report').parentElement.open=true;$('saved').textContent='Select and copy the notes below.'}
+  try{
+    await navigator.clipboard.writeText(report())
+    saveStatus='Copied. Paste your notes into a message.'
+    saveIsError=false
+  }catch{
+    $('report').parentElement.open=true
+    saveStatus='Select and copy the notes below.'
+    saveIsError=false
+  }
+  refresh()
 }
 $('share').onclick=async()=>{
   if(!navigator.share)return $('copy').click()
   try{await navigator.share({text:report()})}
-  catch(e){if(e.name!=='AbortError')$('saved').textContent='Sharing unavailable. Try Copy all.'}
+  catch(e){
+    if(e.name!=='AbortError'){
+      saveStatus='Sharing unavailable. Try Copy all.'
+      saveIsError=true
+      refresh()
+    }
+  }
 }
 refresh()
 display('intro')

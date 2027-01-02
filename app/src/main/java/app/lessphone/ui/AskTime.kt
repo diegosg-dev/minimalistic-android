@@ -188,7 +188,7 @@ private fun TimeOffer(lastMinutes: Int?, longest: Int, dial: Boolean, onDial: ()
         SoftButton(
             pluralStringResource(R.plurals.open_for, minutes, minutes), Modifier.fillMaxWidth().padding(top = if (dial) 18.dp else 0.dp, bottom = if (dial) 6.dp else 0.dp),
         ) { onPick(minutes * 60) }
-        if (!dial) Column(
+        if (!dial && most > 1) Column(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).quietClick(onClick = onDial).padding(top = 6.dp),
             Arrangement.Center, Alignment.CenterHorizontally,
         ) {
@@ -221,7 +221,12 @@ internal fun WaitBar(left: FloatState, seconds: Int) {
 private const val GLOW = 24
 
 @Composable
-fun clockTime(at: Long): String = DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(at))
+fun clockTime(at: Long): String {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val context = LocalContext.current
+    val formatter = remember(config, context) { DateFormat.getTimeFormat(context) }
+    return formatter.format(java.util.Date(at))
+}
 
 /** The prompt over an app that was opened from elsewhere: the same card, over the home clock. */
 @Composable
@@ -313,7 +318,7 @@ internal fun Dial(step: Int, diameter: Dp, most: Int, turn: Int, face: @Composab
                     val centre = Offset(size.width / 2f, size.height / 2f)
                     if ((down.position - centre).getDistance() < size.width * 0.22f) return@awaitEachGesture
                     down.consume()
-                    var value = at(down.position)
+                    var value = at(down.position).coerceAtMost(most)
                     set(value)
                     try {
                         while (true) {
@@ -322,8 +327,16 @@ internal fun Dial(step: Int, diameter: Dp, most: Int, turn: Int, face: @Composab
                             if (!c.pressed) break
                             dragging = true
                             val m = at(c.position)
-                            // Stop at the top instead of jumping between the first and the last.
-                            value = if (abs(m - value) > turn / 2) (if (value > turn / 2) turn else 1) else m
+                            // Stop at the top instead of jumping between 1 and the upper end, and never lock past [most].
+                            value = if (most < turn) {
+                                if (abs(m - value) > turn / 2) {
+                                    if (value <= most / 2) 1 else most
+                                } else {
+                                    m.coerceAtMost(most)
+                                }
+                            } else {
+                                if (abs(m - value) > turn / 2) (if (value > turn / 2) turn else 1) else m
+                            }
                             set(value)
                         }
                     } finally {

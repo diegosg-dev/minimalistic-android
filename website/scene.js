@@ -27,7 +27,10 @@ const flat = e => { if (e) console.error(e); root.className = 'flat'; };
 let renderer;
 try { renderer = new THREE.WebGLRenderer({ canvas: $('#stage'), antialias: true, alpha: false, powerPreference: 'high-performance' }); }
 catch { flat(); }
-if (renderer) start().catch(flat);
+if (renderer) {
+  $('#stage').addEventListener('webglcontextlost', e => { e.preventDefault(); flat(); });
+  start().catch(flat);
+}
 
 async function start() {
   const load = async src => { const i = new Image(); i.src = src; await i.decode(); return i; };
@@ -49,6 +52,8 @@ async function start() {
     box(5, 16, -11, 3, 5, 5); box(3, 14, 12, 2, 1, 4.5); box(14, 5, 0, 13, 3, 3.6); box(10, 2, 2, -12, 5, 1.2); box(6, 14, 7, 0, -12, .02); box(6, 14, -8, 0, -12, .8);
     const pm = new THREE.PMREMGenerator(renderer);
     scene.environment = pm.fromScene(room, .025).texture;
+    pm.dispose();
+    room.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   }
   const sun = new THREE.DirectionalLight(0xffffff, 1.5);
   sun.position.set(-2.6, 4.2, 10); scene.add(sun);
@@ -290,22 +295,22 @@ async function start() {
   const noteS = many(...soft(NW, NH, .085, .16, .13), 13, scene, -1);
   const call = new THREE.Group(), callF = mesh(noteF, new THREE.MeshBasicMaterial({ map: (() => { const c = sheet(992, 216); label(c.getContext('2d'), 'Mum', 'Incoming call', 0x12c95b, true); return tex(c); })(), transparent: true, depthWrite: false, toneMapped: false }));
   callF.renderOrder = 2; call.add(mesh(noteG, new THREE.MeshStandardMaterial({ color: 0x0b0b0c, roughness: .3 })), callF); desk.add(call);
+  const noteShade = new THREE.Matrix4();
   function setNotes(enter, s, leave) {
     desk.visible = noteS.visible = enter > .1 && leave < 1; if (!desk.visible) return;
     const e = narrow ? s * 1.3 : (enter - .1) / .9 * .5 + s * .9, shrink = Math.max(.001, 1 - inOut(leave)); // arrive while the phone turns
     M.multiplyMatrices(onWall, phone.matrixWorld);
-    const shade = new THREE.Matrix4();
     for (const u of narrow ? upright : notes) {
       const a = out(span(e, u.at, u.at + .42)), g = inOut(span(s, .46 + u.i * .012, .72 + u.i * .012)), j = 11 - u.i;
       O.position.set(lerp(lerp(u.sx, u.x, a), 0, g), lerp(lerp(u.sy, u.y, a), .53 - j * .006, g), lerp(lerp(5.5, u.z, a), D / 2 + .03 + (11 - j) * .044, g) + Math.sin(g * Math.PI) * .35);
       O.rotation.set(lerp(u.rx, 0, g), lerp(u.ry, 0, g), lerp(u.rz * (1 + 3 * (1 - a)), 0, g));
       O.scale.setScalar(shrink); O.updateMatrix();
-      noteM.setMatrixAt(u.i, O.matrix); wordM.setMatrixAt(u.i, O.matrix); noteS.setMatrixAt(u.i, g < 1 ? shade.multiplyMatrices(M, O.matrix) : NONE);
+      noteM.setMatrixAt(u.i, O.matrix); wordM.setMatrixAt(u.i, O.matrix); noteS.setMatrixAt(u.i, g < 1 ? noteShade.multiplyMatrices(M, O.matrix) : NONE);
     }
     const c = out(span(s, .16, .42));
     O.position.set(lerp(2.6, 0, c), lerp(narrow ? 1.32 : 2.2, 1.32, c), lerp(narrow ? 1 : 5, D / 2 + .05, c)); O.rotation.set(0, lerp(-.6, 0, c), lerp(.5, 0, c)); O.updateMatrix();
     call.position.copy(O.position); call.rotation.copy(O.rotation); call.scale.copy(O.scale); call.visible = c > 0;
-    noteS.setMatrixAt(12, c > 0 && c < 1 ? shade.multiplyMatrices(M, O.matrix) : NONE); O.scale.setScalar(1);
+    noteS.setMatrixAt(12, c > 0 && c < 1 ? noteShade.multiplyMatrices(M, O.matrix) : NONE); O.scale.setScalar(1);
     for (const m of [noteM, wordM, noteS]) m.instanceMatrix.needsUpdate = true;
   }
 
@@ -348,7 +353,7 @@ async function start() {
     marks = scenesEl.slice(0, 5).map(s => { const t = top(s); return { top: t, end: t + s.offsetHeight }; });
     if (narrow) frames = views.map(v => v.offsetHeight ? top(v) : 1e9); // the second text has no picture of its own
     moreAt = top(more); endAt = top(endEl); faqAt = top(faq); dirty = true;
-    if (redo) { const k = Math.min(devicePixelRatio, 2); views.forEach((v, i) => { v.width = w * k; v.height = h * k; if (ready) paint(i); }); }
+    if (redo) { const k = Math.min(devicePixelRatio, 2); views.forEach((v, i) => { if (!v.offsetHeight) { v.width = v.height = 0; return; } v.width = w * k; v.height = h * k; if (ready) paint(i); }); }
     if (was && !narrow) { put('active', -1, () => {}); jump(now); }
     read();
   }
@@ -426,7 +431,7 @@ async function start() {
 
   const leftEl = $('#left'), leftBar = $('#left-bar'), leftNote = $('#left-note'), days = [...$('#day').children];
   let last = 0, going = false, fresh = true, minute = new Date().getMinutes();
-  function wake() { if (!going && ready && (narrow ? active >= 0 : seen)) { going = fresh = true; requestAnimationFrame(frame); } }
+  function wake() { if (!document.hidden && !going && ready && (narrow ? active >= 0 : seen)) { going = fresh = true; requestAnimationFrame(frame); } }
   function frame(ms) {
     const gap = fresh ? 1 / 60 : (ms - last) / 1000, dt = Math.min(gap, .1); last = ms;
     if (narrow) return onPhone(dt, gap);
@@ -483,6 +488,7 @@ async function start() {
   poses[5].ry.x -= 2.5; // the last one turns its back when you get there
   function paint(i) {
     const T = Math.min(i, 4), v = views[i];
+    if (!v.width || !v.height) return;
     draw(T, played.map((p, k) => i === 5 || k < T ? 1 : k === T ? p : 0), i ? 1 : fall, i ? 1 : burst.x, poses[i], grounds[i]);
     v.getContext('2d', { alpha: false }).drawImage(renderer.domElement, 0, 0, v.width, v.height);
   }
@@ -505,8 +511,8 @@ async function start() {
   addEventListener('scroll', read, { passive: true });
   addEventListener('resize', size); new ResizeObserver(size).observe(document.body);
   if (matchMedia('(hover: hover)').matches) addEventListener('pointermove', e => { tx = e.clientX / innerWidth - .5; ty = e.clientY / innerHeight - .5; wake(); }, { passive: true });
-  addEventListener('visibilitychange', () => { const m = new Date().getMinutes(); if (m !== minute) { minute = m; noisy.redraw(); wordy.redraw(); } dirty = true; wake(); });
-  size(); if (now && !narrow) jump(now);
+  addEventListener('visibilitychange', () => { if (document.hidden) return; const m = new Date().getMinutes(); if (m !== minute) { minute = m; noisy.redraw(); wordy.redraw(); } dirty = true; wake(); });
+  size(); if (now && !narrow && !atEnd) jump(now);
 
   // three.js only follows a material's own reflection strength when the material names its surroundings
   scene.traverse(o => { const m = o.material; if (m && m.envMapIntensity !== undefined && m.envMapIntensity !== 1) m.envMap = scene.environment; });

@@ -14,9 +14,9 @@ import kotlinx.serialization.json.intOrNull
  * wait and one switch for the break, so files from before are read as the nearest thing to what they said.
  */
 object PrefsFormat : JsonTransformingSerializer<Prefs>(Prefs.serializer()) {
-    override fun transformDeserialize(element: JsonElement): JsonElement = (element as? JsonObject)?.let(::upgraded) ?: element
+    override fun transformDeserialize(element: JsonElement): JsonElement = (element as? JsonObject)?.let { upgraded(it, recurse = true) } ?: element
 
-    private fun upgraded(old: JsonObject): JsonObject {
+    private fun upgraded(old: JsonObject, recurse: Boolean): JsonObject {
         val next = old.toMutableMap()
         (old["waits"] as? JsonObject)?.let { waits ->
             val timed = (old["timed"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -25,8 +25,8 @@ object PrefsFormat : JsonTransformingSerializer<Prefs>(Prefs.serializer()) {
         (old["breaks"] as? JsonObject)?.let { breaks ->
             if ("block" !in old) next["block"] = JsonPrimitive(breaks.values.any { ((it as? JsonPrimitive)?.intOrNull ?: 0) > 0 })
         }
-        // Looser limits that have not started yet.
-        (old["wanted"] as? JsonObject)?.let { next["wanted"] = upgraded(it) }
+        // Looser limits that have not started yet. Rules has no nested "wanted", so only upgrade one level.
+        if (recurse) (old["wanted"] as? JsonObject)?.let { next["wanted"] = upgraded(it, recurse = false) }
         return JsonObject(next)
     }
 }

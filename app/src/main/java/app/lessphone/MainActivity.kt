@@ -220,18 +220,30 @@ class MainActivity : ComponentActivity(), LauncherHost {
     }
 
     private var torchOn = false
+    private var torchCamera: String? = null
+    private var torchCameraChecked = false
     private val torch = object : CameraManager.TorchCallback() {
-        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { if (cameraId == torchCamera) torchOn = enabled }
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchCamera) torchOn = enabled
+        }
     }
-    private val torchCamera by lazy {
-        runCatching {
-            val cameras = getSystemService(CameraManager::class.java)
-            cameras.cameraIdList.firstOrNull { cameras.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
-        }.getOrNull()
-    }
+
+    private fun findTorchCamera(): String? = runCatching {
+        val cameras = getSystemService(CameraManager::class.java) ?: return null
+        val withFlash = cameras.cameraIdList.filter {
+            cameras.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }
+        withFlash.firstOrNull {
+            cameras.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        } ?: withFlash.firstOrNull()
+    }.getOrNull()
 
     private suspend fun followTorch() {
         val cameras = getSystemService(CameraManager::class.java) ?: return
+        if (!torchCameraChecked) {
+            torchCamera = withContext(Dispatchers.Default) { findTorchCamera() }
+            torchCameraChecked = true
+        }
         try {
             runCatching { cameras.registerTorchCallback(torch, null) }
             awaitCancellation()
@@ -241,9 +253,13 @@ class MainActivity : ComponentActivity(), LauncherHost {
     }
 
     override fun toggleTorch() {
+        if (!torchCameraChecked) {
+            torchCamera = findTorchCamera()
+            torchCameraChecked = true
+        }
         val camera = torchCamera ?: return
         // The camera app may be using the light.
-        runCatching { getSystemService(CameraManager::class.java).setTorchMode(camera, !torchOn) }
+        runCatching { getSystemService(CameraManager::class.java)?.setTorchMode(camera, !torchOn) }
     }
 
     override fun openSystem(page: SystemPage) {
@@ -292,11 +308,12 @@ class MainActivity : ComponentActivity(), LauncherHost {
 
     override fun lockScreen() = LessPhoneService.lockScreen()
 
-    override fun isDefaultHome(): Boolean =
-        if (Build.VERSION.SDK_INT >= 29) getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_HOME)
+    override fun isDefaultHome(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= 29) getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_HOME) == true
         else packageManager.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY,
         )?.activityInfo?.packageName == packageName
+    }.getOrDefault(false)
 
     override fun requestDefaultHome() {
         if (Build.VERSION.SDK_INT < 29) return openHomeSettings()

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import app.lessphone.core.distracting
 import app.lessphone.core.search
 
 /** What the guide needs from outside. Which step is shown is kept in [Prefs], so a trip to Android's settings never loses the place. */
+@Immutable
 class SetupActions(
     val go: (SetupStep) -> Unit,
     /** Sets up the home screen or, with true, only the pauses and limits beside the one there is. */
@@ -95,11 +98,14 @@ fun SetupPage(step: SetupStep, prefs: Prefs, catalog: Catalog, slowable: Set<Str
         SetupStep.HomeApps -> {
             val choices = rememberHomeChoices(prefs, catalog)
             val field = rememberTextFieldState()
+            val found = remember(choices.catalog.apps, field.wanted) {
+                if (field.wanted.isEmpty()) emptyList() else search(choices.catalog.apps, field.wanted)
+            }
             Frame(
                 at, stringResource(R.string.setup_home), stringResource(R.string.setup_home_note, Prefs.MAX_FAVOURITES), before,
                 if (choices.chosen.isEmpty()) stringResource(R.string.setup_without) else stringResource(R.string.setup_next), { act.go(SetupStep.Distracting) },
                 search = field, count = stringResource(R.string.count_of, choices.chosen.size, Prefs.MAX_FAVOURITES),
-            ) { homeChoices(choices, prefs, field.wanted, act.toggleHome, act.openFolder, act.newFolder) }
+            ) { homeChoices(choices, prefs, field.wanted, act.toggleHome, act.openFolder, act.newFolder, found) }
         }
 
         SetupStep.Distracting -> {
@@ -221,7 +227,7 @@ fun SetupPage(step: SetupStep, prefs: Prefs, catalog: Catalog, slowable: Set<Str
             if (prefs.keepHome) {
                 if (isHome) item { StillHomeRow(act.homeSettings) }
             } else {
-                fun rows(vararg triggers: Trigger) = items(triggers.toList()) {
+                fun rows(vararg triggers: Trigger) = items(triggers.toList(), key = { it }) {
                     NavRow(triggerName(it), actionName(prefs.action(it), catalog::nameOf)) { act.edit(it) }
                 }
                 item { Section(stringResource(R.string.setup_around)) }
@@ -315,8 +321,8 @@ private fun Frame(
     // Swipes on an empty part must not reach home underneath.
     Modifier.fillMaxSize().background(Ink.back).pointerInput(Unit) { }.sidePadding().readable().navigationBarsPadding().imePadding(),
 ) {
-    Column(Modifier.fillMaxWidth().padding(top = 36.dp)) {
-        Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = topBarClearance(36.dp))) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp)) {
             if (onBack != null) Box(Modifier.align(Alignment.CenterStart)) { BackArrow(onBack) }
             if (at.step > 0) Label(
                 stringResource(R.string.setup_step, at.step, at.last), Modifier.align(Alignment.Center), size = 14.sp, color = Ink.dim,

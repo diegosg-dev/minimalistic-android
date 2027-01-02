@@ -126,7 +126,6 @@ object Back {
 // ---- Bars and the keyboard of the simulated phone ----
 
 object Bars {
-    var status by mutableStateOf(false)
     val statusHeight = 28.dp
     val navHeight = 20.dp
     val keyboardHeight = 250.dp
@@ -138,7 +137,9 @@ val WindowInsets.Companion.safeDrawing get() = WindowInsets(0.dp, 0.dp, 0.dp, 0.
 val WindowInsets.Companion.imeAnimationTarget get() = WindowInsets(0.dp, 0.dp, 0.dp, if (Keyboard.shown) Bars.keyboardHeight else 0.dp)
 @Composable fun Modifier.navigationBarsPadding() = windowInsetsPadding(WindowInsets.navigationBars)
 /** Bars that were already allowed for are not counted twice. */
-@Composable fun Modifier.imePadding() = windowInsetsPadding(WindowInsets.imeAnimationTarget)
+@Composable fun Modifier.imePadding() = windowInsetsPadding(
+    WindowInsets(0.dp, 0.dp, 0.dp, if (Keyboard.shown) (Bars.keyboardHeight - Bars.navHeight).coerceAtLeast(0.dp) else 0.dp),
+)
 
 /** The field that is being typed in. A real keyboard writes into it as well. */
 object Keyboard : SoftwareKeyboardController {
@@ -159,6 +160,11 @@ fun BasicTextField(
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val act by rememberUpdatedState(onKeyboardAction)
+    androidx.compose.runtime.LaunchedEffect(source) {
+        source.interactions.collect {
+            if (it is androidx.compose.foundation.interaction.PressInteraction.Release) Keyboard.show()
+        }
+    }
     if (focused) DisposableEffect(state) {
         val mine = Keyboard.Target(state) { act?.onKeyboardAction { } }
         Keyboard.target = mine

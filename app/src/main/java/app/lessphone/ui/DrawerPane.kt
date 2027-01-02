@@ -92,8 +92,9 @@ fun DrawerPane(
     val results = remember(catalog, query) { search(catalog.apps, query) }
     val searching = query.isNotBlank()
     val resources = LocalResources.current
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     /** What each page can be found by: any of its words, or its whole name. Read once, not for every letter. */
-    val pageWords by remember(resources) {
+    val pageWords by remember(resources, locale) {
         lazy {
             SystemPage.entries.map { page ->
                 val label = normalize(resources.getString(page.label))
@@ -101,7 +102,7 @@ fun DrawerPane(
             }
         }
     }
-    val pages = remember(resources, query) {
+    val pages = remember(resources, locale, query) {
         val wanted = normalize(query.trim())
         if (wanted.length < 3) emptyList()
         else pageWords.filter { (_, words) -> words.any { it.startsWith(wanted) } }.map { it.first }.take(4)
@@ -144,6 +145,10 @@ fun DrawerPane(
     }
 
     val pullToClose = remember(panes, height, list) { PullToClose(panes, height) { !list.canScrollBackward } }
+    // If a pull-to-close nested scroll is cancelled without onPreFling, settle any halfway state once scrolling stops.
+    LaunchedEffect(list.isScrollInProgress, pullToClose) {
+        if (!list.isScrollInProgress) pullToClose.resetIfInterrupted()
+    }
     // Jump straight to the final keyboard size: one layout instead of one per animation frame.
     val bottom = with(density) {
         maxOf(WindowInsets.imeAnimationTarget.getBottom(this), WindowInsets.navigationBars.getBottom(this)).toDp()
@@ -176,7 +181,7 @@ fun DrawerPane(
                     Orientation.Vertical,
                     onDragStopped = { panes.settle(-it / height) },
                 )
-                .padding(start = Grid.edge, end = Grid.edge, top = 36.dp, bottom = 10.dp)
+                .padding(start = Grid.edge, end = Grid.edge, top = topBarClearance(36.dp), bottom = 10.dp)
                 .background(Ink.panel, RoundedCornerShape(14.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -301,5 +306,12 @@ private class PullToClose(private val panes: PaneState, private val travel: Floa
         if (panes.progress >= 1f || panes.progress <= 0f) return Velocity.Zero
         panes.settle(-available.y / travel)
         return available
+    }
+
+    fun resetIfInterrupted() {
+        if (fromTop != null) {
+            fromTop = null
+            if (panes.progress > 0f && panes.progress < 1f) panes.settle(0f)
+        }
     }
 }

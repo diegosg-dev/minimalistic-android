@@ -198,13 +198,14 @@ data class Prefs(
      * later. The wait only starts over if this change loosens something new.
      */
     fun withRules(now: Long, change: (Rules) -> Rules): Prefs {
-        // A block that has ended is not something to lose.
-        val rules = rules.current(now)
-        val next = change(chosen.current(now)).current(now)
-        if (!slowToLoosen) return with(next).copy(wanted = null, wantedAt = 0)
-        if (!rules.loosenedBy(next)) return with(next).copy(wanted = null, wantedAt = 0)
-        val looserStill = wanted == null || wanted.loosenedBy(next)
-        return with(rules.strictestWith(next)).copy(wanted = next, wantedAt = if (looserStill) now + LOOSEN_WAIT_MS else wantedAt)
+        // Settle any pending change whose deadline has already elapsed before comparing.
+        val base = settled(now)
+        val rules = base.rules
+        val next = change(base.chosen.current(now)).current(now)
+        if (!base.slowToLoosen) return base.with(next).copy(wanted = null, wantedAt = 0)
+        if (!rules.loosenedBy(next)) return base.with(next).copy(wanted = null, wantedAt = 0)
+        val looserStill = base.wanted == null || base.wanted.loosenedBy(next)
+        return base.with(rules.strictestWith(next)).copy(wanted = next, wantedAt = if (looserStill) now + LOOSEN_WAIT_MS else base.wantedAt)
     }
 
     /** Starts the looser limits once their time has come. The wait is never longer than a day, even if the clock was wrong. */

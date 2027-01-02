@@ -24,6 +24,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -144,8 +145,11 @@ fun SlowPage(
     val on = rules.timed.isNotEmpty()
     val picks = prefs.slowed(installed)
     // A row that was switched off stays where it is until the page is left.
-    val seen = remember { mutableSetOf<String>() }.apply { addAll(picks) }
-    val apps = catalog.sites(seen) + catalog.feeds + catalog.packages.filter { it.entry.place in seen || it.entry.place in distracting && it.entry.place in installed }
+    val seen = remember { mutableSetOf<String>() }
+    val seenSnapshot = remember(picks) { seen.apply { addAll(picks) }.toSet() }
+    val apps = remember(catalog, seenSnapshot, installed) {
+        catalog.sites(seenSnapshot) + catalog.feeds + catalog.packages.filter { it.entry.place in seenSnapshot || it.entry.place in distracting && it.entry.place in installed }
+    }
 
     ScrollPage(stringResource(R.string.slow_down), onBack) {
         WaitingNote(prefs, onKeep)
@@ -319,12 +323,14 @@ fun LimitsPage(prefs: Prefs, catalog: Catalog, exempt: Set<String>, off: List<No
         rules.extensions.daily == 0 -> stringResource(R.string.extensions_off)
         else -> stringResource(R.string.limits_end_extra, Scale.Minutes.name(rules.extensions.minutes))
     }
+    val sites = remember(catalog, rules.limited) { catalog.sites(rules.limited) }
+    val searchable = remember(limited, others, catalog, sites) { limited + others + catalog.feeds + sites }
+    val found = remember(searchable, field.wanted) { if (field.wanted.isEmpty()) emptyList() else search(searchable, field.wanted) }
     ListPage(
         stringResource(R.string.daily_limits), onBack,
         "${stringResource(R.string.limits_note)} $whenUp", search = field,
     ) {
         if (field.wanted.isNotEmpty()) {
-            val found = search(limited + others + catalog.feeds + catalog.sites(rules.limited), field.wanted)
             items(found, key = { it.id }) { app -> NavRow(app.name, note = limitSummary(rules, app.entry.place)) { onPick(app) } }
             if (found.isEmpty()) item { Note(stringResource(R.string.no_match)) }
             item { ActionRow(stringResource(R.string.add_site), onClick = onSite) }
@@ -346,7 +352,7 @@ fun LimitsPage(prefs: Prefs, catalog: Catalog, exempt: Set<String>, off: List<No
         }
         item { Section(stringResource(R.string.sites_section)) }
         if (unsupportedBrowser) item { Note(stringResource(R.string.sites_unsupported_browser)) }
-        items(catalog.sites(rules.limited), key = { it.id }) { site -> NavRow(site.name, note = limitSummary(rules, site.entry.place)) { onPick(site) } }
+        items(sites, key = { it.id }) { site -> NavRow(site.name, note = limitSummary(rules, site.entry.place)) { onPick(site) } }
         item { ActionRow(stringResource(R.string.add_site), onClick = onSite) }
         item { Section(stringResource(if (limited.isEmpty()) R.string.apps_section else R.string.all_others)) }
         items(others, key = { it.id }) { app -> NavRow(app.name, note = limitSummary(rules, app.entry.place)) { onPick(app) } }
@@ -413,6 +419,7 @@ fun LimitForm(app: AppItem, prefs: Prefs, blocked: String?, unsupportedBrowser: 
 fun TodayPage(review: Review, catalog: Catalog, counting: Boolean, keepsToday: Boolean, onAccess: () -> Unit, onClear: () -> Unit, onWeek: () -> Unit, onBack: () -> Unit) {
     fun name(pkg: String) = catalog.nameFor(pkg)
     val today = review.days.last()
+    val used = remember(today) { today.apps.toList().filter { it.second.ms >= 60_000 }.sortedByDescending { it.second.ms } }
     ListPage(stringResource(R.string.screen_time), onBack) {
         if (!counting) item { NavRow(stringResource(R.string.not_counting), note = stringResource(R.string.not_counting_hint), onClick = onAccess) }
         item {
@@ -434,9 +441,11 @@ fun TodayPage(review: Review, catalog: Catalog, counting: Boolean, keepsToday: B
             }
         }
         review.week?.let { week -> item { NavRow(weekLine(week), onClick = onWeek) } }
-        val used = today.apps.toList().filter { it.second.ms >= 60_000 }.sortedByDescending { it.second.ms }
         items(used, key = { it.first }) { (pkg, use) ->
-            Row(Modifier.fillMaxWidth().heightIn(min = Grid.line).padding(horizontal = Grid.edge, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = Grid.line).semantics(mergeDescendants = true) {}.padding(horizontal = Grid.edge, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f).padding(end = 16.dp)) {
                     Label(name(pkg))
                     if (use.opens > 0) Label(pluralStringResource(R.plurals.opened, use.opens, use.opens), Modifier.padding(top = 4.dp), size = 14.sp, color = Ink.dim)
@@ -456,9 +465,14 @@ private fun Week(review: Review) {
     val text = Ink.text
     val line = Ink.soft
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
-    val summary = review.days.map { day ->
-        val name = runCatching { LocalDate.parse(day.date).dayOfWeek.getDisplayName(TextStyle.FULL, locale) }.getOrDefault(day.date)
-        stringResource(R.string.chart_day, name, duration(day.ms))
+    val dayMeta = remember(review.days, locale) {
+        review.days.map { day ->
+            val dow = runCatching { LocalDate.parse(day.date).dayOfWeek }.getOrNull()
+            (dow?.getDisplayName(TextStyle.FULL, locale) ?: day.date) to (dow?.getDisplayName(TextStyle.NARROW, locale) ?: "")
+        }
+    }
+    val summary = review.days.mapIndexed { i, day ->
+        stringResource(R.string.chart_day, dayMeta[i].first, duration(day.ms))
     }.joinToString(", ")
     val description = stringResource(R.string.week_chart_desc, summary)
     Row(
@@ -479,8 +493,7 @@ private fun Week(review: Review) {
                         )
                     }
                 }
-                val initial = runCatching { LocalDate.parse(day.date).dayOfWeek.getDisplayName(TextStyle.NARROW, locale) }.getOrDefault("")
-                Label(initial, Modifier.padding(top = 6.dp), size = 13.sp, color = Ink.dim, align = TextAlign.Center)
+                Label(dayMeta[i].second, Modifier.padding(top = 6.dp), size = 13.sp, color = Ink.dim, align = TextAlign.Center)
             }
         }
     }
@@ -511,7 +524,7 @@ fun WeekPage(week: WeekBack, catalog: Catalog, onBack: () -> Unit) = ScrollPage(
 
 @Composable
 fun Fact(label: String, value: String) = Row(
-    Modifier.fillMaxWidth().heightIn(min = Grid.line).padding(horizontal = Grid.edge, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.fillMaxWidth().heightIn(min = Grid.line).semantics(mergeDescendants = true) {}.padding(horizontal = Grid.edge, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     Label(label, Modifier.weight(1f).padding(end = 16.dp))
     Label(value, size = Type.note, color = Ink.dim, tabular = true)

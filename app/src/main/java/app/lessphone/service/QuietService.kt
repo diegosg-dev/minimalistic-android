@@ -53,6 +53,7 @@ class QuietService : NotificationListenerService() {
     private var lastDeliverySound = -DELIVERY_SOUND_GAP_MS
     private var lastSound = -SOUND_GAP_MS
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val players = mutableMapOf<MediaController, MediaController.Callback>()
     private val playersChanged = MediaSessionManager.OnActiveSessionsChangedListener { watch(it.orEmpty()) }
 
@@ -64,20 +65,22 @@ class QuietService : NotificationListenerService() {
                 override fun onPlaybackStateChanged(state: PlaybackState?) = stopIfOver(player, state)
             }
             players[player] = callback
-            player.registerCallback(callback, Handler(Looper.getMainLooper()))
-            stopIfOver(player, player.playbackState)
+            attempt {
+                player.registerCallback(callback, mainHandler)
+                stopIfOver(player, player.playbackState)
+            }
         }
     }
 
     private fun unwatch() {
-        players.forEach { (player, callback) -> player.unregisterCallback(callback) }
+        players.forEach { (player, callback) -> attempt { player.unregisterCallback(callback) } }
         players.clear()
     }
 
     private fun stopIfOver(player: MediaController, state: PlaybackState?) {
         // Without the other service nobody could be asked for more time.
         if (state?.state == PlaybackState.STATE_PLAYING && LessPhoneService.isOver(player.packageName)) {
-            player.transportControls.pause()
+            attempt { player.transportControls.pause() }
         }
     }
 
@@ -87,7 +90,7 @@ class QuietService : NotificationListenerService() {
             val manager = getSystemService(MediaSessionManager::class.java)
             val me = ComponentName(this, QuietService::class.java)
             manager.removeOnActiveSessionsChangedListener(playersChanged)
-            manager.addOnActiveSessionsChangedListener(playersChanged, me, Handler(Looper.getMainLooper()))
+            manager.addOnActiveSessionsChangedListener(playersChanged, me, mainHandler)
             watch(manager.getActiveSessions(me))
         }
         scope?.cancel()
@@ -104,11 +107,21 @@ class QuietService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        tearDown()
+    }
+
+    override fun onDestroy() {
+        tearDown()
+        super.onDestroy()
+    }
+
+    private fun tearDown() {
         scope?.cancel()
         scope = null
         holding = false
         attempt { getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(playersChanged) }
         unwatch()
+        seen.clear()
         if (current === this) current = null
         waiting.clear()
         model.waiting.value = emptySet()
@@ -122,28 +135,49 @@ class QuietService : NotificationListenerService() {
         if (on) attempt { activeNotifications.orEmpty().forEach { remember(it.key) } }
     }
 
-    /** Gives back what the current choices would no longer hold: snoozing again moves the return forward. */
+    /** Gives back what the current choices would no longer hold, drops newly silenced apps, and reschedules earlier times. */
     private fun release() = attempt {
         val now = LocalDateTime.now()
         val mine = snoozedNotifications.orEmpty().filter { it.key.hashCode() in model.held }
-        model.held = mine.mapTo(HashSet()) { it.key.hashCode() }
-        mine.forEach {
-            if (verdict(it, model.prefs.value.quiet, now) == Verdict.Pass) snoozeNotification(it.key, RELEASE_MS)
+        val kept = HashSet<Int>()
+        mine.forEach { sbn ->
+            when (val v = verdict(sbn, model.prefs.value.quiet, now)) {
+                Verdict.Pass -> {
+                    kept.add(sbn.key.hashCode())
+                    snoozeNotification(sbn.key, RELEASE_MS)
+                }
+                Verdict.Drop -> cancelNotification(sbn.key)
+                is Verdict.Hold -> {
+                    kept.add(sbn.key.hashCode())
+                    snoozeNotification(sbn.key, v.ms)
+                }
+            }
         }
+        model.held = kept
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification, ranking: RankingMap) {
-        countDot(sbn)
-        model.held -= sbn.key.hashCode()
-        if (!holding || sbn.packageName == packageName) return
+        val keyHash = sbn.key.hashCode()
+        val wasHeld = keyHash in model.held
+        model.held -= keyHash
+        if (!holding || sbn.packageName == packageName) {
+            countDot(sbn)
+            return
+        }
         val quiet = model.prefs.value.quiet
         val now = LocalDateTime.now()
         when (val verdict = verdict(sbn, quiet, now)) {
-            Verdict.Pass -> if (!sbn.isGroupSummary()) alert(sbn, ranking, quiet.on && delivering(quiet.times, now))
+            Verdict.Pass -> {
+                countDot(sbn)
+                val summary = sbn.isGroupSummary()
+                if (!summary || sbn.notification.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY) {
+                    alert(sbn, ranking, wasHeld && quiet.on && delivering(quiet.times, now))
+                }
+            }
             Verdict.Drop -> attempt { cancelNotification(sbn.key) }
             is Verdict.Hold -> attempt {
                 snoozeNotification(sbn.key, verdict.ms)
-                model.held += sbn.key.hashCode()
+                model.held += keyHash
             }
         }
         // Updates of something already in the shade are not news.
@@ -173,6 +207,7 @@ class QuietService : NotificationListenerService() {
         if (update && sbn.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0) return
         if (sbn.isOngoing && update) return
         if (sbn.notification.isMarkedSilent()) return
+        if (!sbn.isGroupSummary() && sbn.notification.group != null && sbn.notification.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY) return
         val ranking = Ranking()
         if (!map.getRanking(sbn.key, ranking) || !ranking.matchesInterruptionFilter()) return
         val channel = ranking.channel ?: return
@@ -240,10 +275,14 @@ class QuietService : NotificationListenerService() {
     private fun showDots() { model.waiting.value = waiting.values.toSet() }
 
     private fun held(): List<Held> = try {
-        snoozedNotifications.orEmpty().filter { !it.isGroupSummary() }.distinctBy { it.key }.sortedByDescending { it.postTime }.map {
-            val note = note(it)
-            Held(it.key, it.packageName, note.title, note.text, it.postTime, it.notification.contentIntent)
-        }
+        snoozedNotifications.orEmpty()
+            .filter { !it.isGroupSummary() && it.key.hashCode() in model.held }
+            .distinctBy { it.key }
+            .sortedByDescending { it.postTime }
+            .map {
+                val note = note(it)
+                Held(it.key, it.packageName, note.title, note.text, it.postTime, it.notification.contentIntent)
+            }
     } catch (e: RuntimeException) {
         Log.w("LessPhone", "Could not read held notifications", e)
         emptyList()
@@ -276,8 +315,14 @@ class QuietService : NotificationListenerService() {
 
         /** Every player that is out of time, including one that is only loading. */
         fun stopPlayback() {
-            current?.players?.keys?.filter { it.playbackState?.state !in idle && LessPhoneService.isOver(it.packageName) }
-                ?.forEach { it.transportControls.pause() }
+            val service = current ?: return
+            service.players.keys.toList().forEach { player ->
+                service.attempt {
+                    if (player.playbackState?.state !in idle && LessPhoneService.isOver(player.packageName)) {
+                        player.transportControls.pause()
+                    }
+                }
+            }
         }
 
         private val idle = setOf(PlaybackState.STATE_NONE, PlaybackState.STATE_STOPPED, PlaybackState.STATE_PAUSED, PlaybackState.STATE_ERROR)
@@ -343,14 +388,26 @@ class QuietService : NotificationListenerService() {
         fun note(sbn: StatusBarNotification): Note {
             val n = sbn.notification
             val title = n.extra { getCharSequence(Notification.EXTRA_TITLE) }?.toString().orEmpty()
-            val text = n.extra { getCharSequence(Notification.EXTRA_BIG_TEXT) ?: getCharSequence(Notification.EXTRA_TEXT) }?.toString().orEmpty()
+            val primary = n.extra { getCharSequence(Notification.EXTRA_BIG_TEXT) ?: getCharSequence(Notification.EXTRA_TEXT) }?.toString().orEmpty()
+            val extraLine = n.extra {
+                @Suppress("DEPRECATION")
+                val latestMsg = getParcelableArray(Notification.EXTRA_MESSAGES)
+                    ?.lastOrNull()?.let { (it as? Bundle)?.getCharSequence("text")?.toString() }
+                val latestInbox = getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.lastOrNull()?.toString()
+                latestMsg ?: latestInbox
+            }.orEmpty()
+            val text = when {
+                primary.isEmpty() -> extraLine
+                extraLine.isEmpty() || extraLine in primary -> primary
+                else -> "$primary $extraLine"
+            }
             return Note(
                 pkg = sbn.packageName, title = title, text = text,
                 urgent = !sbn.isClearable || n.category in urgentCategories || n.fullScreenIntent != null ||
                     // One that cannot be read passes; holding back something that matters would be worse.
                     n.extra { containsKey(Notification.EXTRA_MEDIA_SESSION) || getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) } != false ||
                     sbn.packageName in systemSources || "cellbroadcast" in sbn.packageName,
-                redacted = Build.VERSION.SDK_INT >= 35 && redactedText.let { it != null && it == text },
+                redacted = Build.VERSION.SDK_INT >= 35 && redactedText.let { it != null && it == primary },
                 summary = sbn.isGroupSummary(),
             )
         }

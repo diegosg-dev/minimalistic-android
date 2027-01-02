@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.serialization.Serializable
 
 /**
@@ -34,10 +35,14 @@ data class Hours(
         }
     }
 
-    fun msToStart(at: LocalDateTime): Long? = (0L..7L)
-        .map { at.toLocalDate().plusDays(it) }
-        .firstOrNull { it.runs() && it.at(start) > at }
-        ?.let { Duration.between(at, it.at(start)).toMillis() }
+    fun msToStart(at: LocalDateTime): Long? {
+        val zone = ZoneId.systemDefault()
+        val now = at.atZone(zone).toInstant()
+        return (0L..7L)
+            .map { at.toLocalDate().plusDays(it) }
+            .firstOrNull { it.runs() && it.at(start) > at }
+            ?.let { Duration.between(now, it.at(start).atZone(zone).toInstant()).toMillis().coerceAtLeast(1L) }
+    }
 
     /** Whether everything [other] closes is closed by these hours too. */
     fun covers(other: Hours): Boolean {

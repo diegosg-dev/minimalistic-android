@@ -28,6 +28,19 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
         </intent>
+        <!-- Always-exempt system settings, dialer, and emergency screens resolved by LauncherModel.findExempt(). -->
+        <intent>
+            <action android:name="android.settings.SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
+        <intent>
+            <action android:name="com.android.phone.EmergencyDialer.DIAL" />
+        </intent>
+        <intent>
+            <action android:name="android.telephony.action.EMERGENCY_ASSISTANCE" />
+        </intent>
     </queries>
 
     <application
@@ -70,14 +83,14 @@
             android:launchMode="singleTask"
             android:resizeableActivity="false"
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
-            android:taskAffinity="app.lessphone.pause" />
+            android:taskAffinity="${applicationId}.pause" />
 
         <!-- Browsers and other apps ask the home app to add a shortcut. -->
         <activity
             android:name=".PinActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:taskAffinity="app.lessphone.pin">
+            android:taskAffinity="${applicationId}.pin">
             <intent-filter>
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
                 <category android:name="android.intent.category.DEFAULT" />

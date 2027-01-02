@@ -16,11 +16,21 @@ data class AppDay(val opens: Int = 0, val ms: Long = 0, val declined: Int = 0, v
 
 @Immutable
 @Serializable
-data class Day(val date: String = "", val apps: Map<String, AppDay> = emptyMap()) {
+data class Day(
+    val date: String = "",
+    val apps: Map<String, AppDay> = emptyMap(),
+    /** Milliseconds spent on watched sites inside each browser, by browser package. */
+    val inBrowser: Map<String, Map<String, Long>> = emptyMap(),
+) {
     val ms: Long get() = apps.values.sumOf { it.ms }
 
-    /** Time in [pkg], including the short videos in it. */
-    fun msOf(pkg: String): Long = apps.entries.sumOf { (key, use) -> if (key == pkg || ownerOf(key) == pkg) use.ms else 0 }
+    /** Time in [pkg], including the short videos and watched sites opened in it. */
+    fun msOf(pkg: String): Long =
+        apps.entries.sumOf { (key, use) -> if (key == pkg || ownerOf(key) == pkg) use.ms else 0 } +
+            (inBrowser[pkg]?.values?.sum() ?: 0L)
+
+    /** Milliseconds spent on watched [site] inside [browser]. */
+    fun siteInBrowserMs(browser: String, site: String): Long = inBrowser[browser]?.get(site) ?: 0L
 }
 
 /**
@@ -70,10 +80,15 @@ class UsageLog(today: Day = Day(), private val stored: Lazy<List<Day>> = lazyOf(
         val afterMidnight = if (rolled) minOf(ms, sinceMidnight) else 0
         add(ms - afterMidnight)
         if (rolled) {
-            val ended = if (today.date.isNotEmpty() && today.apps.isNotEmpty()) past + today else past
+            if (front == null) {
+                last = null
+                around = null
+            }
+            val ended = if (today.date.isNotEmpty()) past + today else past
             // Travelling west or changing the date can bring back a day that had ended. It goes on where it stopped.
             today = ended.firstOrNull { it.date == date } ?: Day(date)
-            past = ended.filter { it.date != date }.takeLast(KEEP)
+            val rest = ended.filter { it.date != date }
+            past = (if (rest.all { ISO_DATE.matches(it.date) }) rest.sortedBy { it.date } else rest).takeLast(KEEP)
             add(afterMidnight)
         }
         return rolled
@@ -81,7 +96,13 @@ class UsageLog(today: Day = Day(), private val stored: Lazy<List<Day>> = lazyOf(
 
     private fun add(ms: Long) {
         val pkg = front ?: return
-        if (ms > 0) edit(pkg) { it.copy(ms = it.ms + ms) }
+        if (ms <= 0) return
+        edit(pkg) { it.copy(ms = it.ms + ms) }
+        val host = around
+        if (host != null && host != pkg && ownerOf(pkg) == pkg) {
+            val sites = today.inBrowser[host].orEmpty()
+            today = today.copy(inBrowser = today.inBrowser + (host to (sites + (pkg to (sites[pkg] ?: 0L) + ms))))
+        }
     }
 
     fun declined(pkg: String) = edit(pkg) { it.copy(declined = it.declined + 1) }
@@ -96,8 +117,8 @@ class UsageLog(today: Day = Day(), private val stored: Lazy<List<Day>> = lazyOf(
     /** Null until there is a minute worth showing. */
     fun spent(pkg: String): Spent? {
         val from = runCatching { LocalDate.parse(today.date).minusDays(6).toString() }.getOrDefault("")
-        // ISO dates sort like dates.
-        val week = today.msOf(pkg) + past.filter { it.date >= from }.sumOf { it.msOf(pkg) }
+        // ISO dates sort like dates; exclude future dates left over from a backward clock/timezone shift.
+        val week = today.msOf(pkg) + past.filter { it.date >= from && (today.date.isEmpty() || it.date <= today.date) }.sumOf { it.msOf(pkg) }
         return if (week < 60_000) null else Spent(today.msOf(pkg), week)
     }
 
@@ -112,6 +133,7 @@ class UsageLog(today: Day = Day(), private val stored: Lazy<List<Day>> = lazyOf(
 
     companion object {
         const val KEEP = 34
+        private val ISO_DATE = Regex("""\d{4}-\d{2}-\d{2}""")
     }
 }
 

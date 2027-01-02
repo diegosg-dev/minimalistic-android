@@ -4,6 +4,7 @@
 FROM node:24-alpine
 COPY server/server.mjs /server/server.mjs
 COPY website /public
+RUN mkdir -p /app/data && chown 1000:1000 /app/data
 # the kept folder belongs to this user
 USER 1000:1000
 ENV PORT=8080

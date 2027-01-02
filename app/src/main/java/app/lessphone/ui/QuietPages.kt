@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -79,10 +80,14 @@ private fun arrivalName(arrival: Arrival) = stringResource(
 
 @Composable
 fun QuietAppsPage(quiet: Quiet, catalog: Catalog, exempt: Set<String>, onPick: (AppItem) -> Unit, onBack: () -> Unit) {
-    val apps = catalog.packages.filter { it.entry.pkg !in exempt }.sortedByDescending { it.entry.pkg in quiet.apps }
+    // Freeze initial ordering so toggling an app does not make rows jump under the finger.
+    val first = remember { quiet.apps.keys }
+    val apps = remember(catalog, exempt) {
+        catalog.packages.filter { it.entry.pkg !in exempt }.sortedByDescending { it.entry.pkg in first }
+    }
     val field = rememberTextFieldState()
+    val found = remember(apps, field.wanted) { search(apps, field.wanted) }
     ListPage(stringResource(R.string.apps_with_choice), onBack, stringResource(R.string.quiet_apps_note), search = field) {
-        val found = search(apps, field.wanted)
         if (found.isEmpty()) item { Note(stringResource(R.string.no_match)) }
         items(found, key = { it.id }) { app -> NavRow(app.name, arrivalName(quiet.arrival(app.entry.pkg))) { onPick(app) } }
     }

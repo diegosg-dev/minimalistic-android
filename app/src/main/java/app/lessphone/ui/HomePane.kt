@@ -41,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -99,6 +100,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 
 /** What the home screen can ask for. */
+@Immutable
 class HomeActions(
     val launch: (AppItem) -> Unit = {},
     val options: (AppItem) -> Unit = {},
@@ -125,6 +127,7 @@ fun Modifier.spoken(left: TimeLeft?): Modifier {
 }
 
 /** One line at the bottom of home for something that needs the user, such as limits that are off. */
+@Immutable
 class Notice(val text: String, val onClick: () -> Unit)
 
 @Composable
@@ -228,7 +231,7 @@ fun HomePane(
                         .padding(horizontal = 20.dp, vertical = 12.dp).semantics { contentDescription = allApps },
                     Alignment.Center,
                 ) {
-                    Label(allApps, size = 16.sp)
+                    Label(allApps, Modifier.clearAndSetSemantics { }, size = 16.sp)
                 }
             }
             Row(
@@ -291,7 +294,7 @@ private fun Shortcut(
             Act.Today -> {
                 val value = screenTime?.let { duration(it) } ?: name
                 Row(
-                    Modifier.semantics { contentDescription = if (screenTime == null) name else "$name, $value" },
+                    if (screenTime == null) Modifier else Modifier.semantics { contentDescription = name },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Canvas(Modifier.size(18.dp)) {
@@ -316,7 +319,7 @@ internal fun Clock(info: HomeInfo, onTrigger: (Trigger) -> Unit) {
     val short = LocalWindowInfo.current.containerDpSize.height < 640.dp
     BoxWithConstraints(
         Modifier.fillMaxWidth().padding(horizontal = Grid.edge)
-            .padding(top = if (short) 16.dp else 24.dp, bottom = if (short) 4.dp else 12.dp),
+            .padding(top = topBarClearance(if (short) 16.dp else 24.dp), bottom = if (short) 4.dp else 12.dp),
     ) {
         val scale = min(maxWidth / 3.75f, if (short) 60.dp else 83.dp)
         val digits = with(LocalDensity.current) { scale.toSp() }
@@ -360,11 +363,13 @@ internal fun Clock(info: HomeInfo, onTrigger: (Trigger) -> Unit) {
                 ) {
                     Label("${info.battery}%", size = 16.sp, color = Ink.dim, tabular = true)
                     Canvas(Modifier.padding(start = 14.dp, end = 8.dp).weight(1f).height(3.dp)) {
-                        val end = Offset(size.width, center.y)
-                        val start = Offset(0f, center.y)
+                        val level = info.battery.coerceIn(0, 100)
+                        val rtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+                        val start = Offset(if (rtl) size.width else 0f, center.y)
+                        val end = Offset(if (rtl) 0f else size.width, center.y)
                         drawLine(Ink.soft, start, end, size.height, StrokeCap.Round)
-                        if (info.battery > 0) drawLine(
-                            Ink.text, start, Offset(size.width * info.battery / 100, center.y), size.height, StrokeCap.Round,
+                        if (level > 0) drawLine(
+                            Ink.text, start, Offset(if (rtl) size.width * (1f - level / 100f) else size.width * level / 100f, center.y), size.height, StrokeCap.Round,
                         )
                     }
                 }
@@ -518,6 +523,7 @@ private fun BoxScope.Favourites(
     timeLeft: (AppItem) -> TimeLeft?, unfolded: String?, visits: Int,
 ) {
     val density = LocalDensity.current
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val haptics = LocalHapticFeedback.current
     val pitch = min(Grid.row, height / items.size)
     var order by remember(items) { mutableStateOf(items.map { it.id }) }
@@ -534,9 +540,11 @@ private fun BoxScope.Favourites(
             Rows(height.toPx(), Grid.row.toPx(), items.size) { minOf(it, least) }
         }
     }
+    LaunchedEffect(rows) { held = null }
     // An empty folder still has a row, which offers to fill it.
-    val folders = items.mapNotNull { item -> item.inside?.let { item.id to it.size.coerceAtLeast(1) } }.toMap()
-    if (rows.folders != folders) rows.folders = folders
+    val folders = remember(items) { items.mapNotNull { item -> item.inside?.let { item.id to it.size.coerceAtLeast(1) } }.toMap() }
+    SideEffect { if (rows.folders != folders) rows.folders = folders }
+    val latestItems by rememberUpdatedState(items)
     val ranks = order.withIndex().associate { (index, id) -> id to index }
     val open by rememberUpdatedState(items.any { it.id == unfolded && it.inside != null })
 
@@ -596,7 +604,7 @@ private fun BoxScope.Favourites(
                             scaleX = 1f + 0.06f * lift
                             scaleY = scaleX
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
-                                0f, 0.5f,
+                                if (rtl) 1f else 0f, 0.5f,
                             )
                         }
                         .tall { rows.pitch }
@@ -649,7 +657,7 @@ private fun BoxScope.Favourites(
                                 },
                                 onDragCancel = {
                                     held = null
-                                    order = items.map { it.id }
+                                    order = latestItems.map { it.id }
                                 },
                             )
                         }

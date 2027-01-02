@@ -4,6 +4,7 @@ import android.util.AtomicFile
 import android.util.Log
 import java.io.File
 import java.io.FileNotFoundException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -43,6 +44,14 @@ class JsonFile<T : Any>(
     }
 
     private fun write(value: T) {
+        val bytes = try {
+            json.encodeToString(serializer, value).encodeToByteArray()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("LessPhone", "Cannot encode ${file.name}", e)
+            return
+        }
         val atomic = AtomicFile(file)
         val out = try {
             atomic.startWrite()
@@ -51,9 +60,12 @@ class JsonFile<T : Any>(
             return
         }
         try {
-            out.write(json.encodeToString(serializer, value).encodeToByteArray())
+            out.write(bytes)
             atomic.finishWrite(out)
-        } catch (e: java.io.IOException) {
+        } catch (e: CancellationException) {
+            atomic.failWrite(out)
+            throw e
+        } catch (e: Exception) {
             atomic.failWrite(out)
             Log.e("LessPhone", "Cannot write ${file.name}", e)
         }

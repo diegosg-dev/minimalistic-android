@@ -74,11 +74,15 @@ fun BlockForm(
             PillButton(stringResource(R.string.block_for_time, Scale.Hours.name(length)), button) { onBlock(length * HOUR) }
         } else {
             Note(stringResource(R.string.closed_until, momentText(end, now)))
-            if (prefs.slowToLoosen) Note(stringResource(R.string.slow_note))
-            val left = waitLeft(UNBLOCK_WAIT)
-            val waiting by remember(left) { derivedStateOf { left.floatValue > 0f } }
-            Box(Modifier.fillMaxWidth().padding(horizontal = Grid.edge).heightIn(min = 72.dp), Alignment.Center) {
-                if (waiting) WaitBar(left, UNBLOCK_WAIT) else SoftButton(stringResource(R.string.unblock), Modifier.fillMaxWidth(), onUnblock)
+            if (prefs.slowToLoosen) {
+                Note(stringResource(R.string.slow_note))
+                SoftButton(stringResource(R.string.unblock), button, onUnblock)
+            } else {
+                val left = waitLeft(UNBLOCK_WAIT)
+                val waiting by remember(left) { derivedStateOf { left.floatValue > 0f } }
+                Box(Modifier.fillMaxWidth().padding(horizontal = Grid.edge).heightIn(min = 72.dp), Alignment.Center) {
+                    if (waiting) WaitBar(left, UNBLOCK_WAIT) else SoftButton(stringResource(R.string.unblock), Modifier.fillMaxWidth(), onUnblock)
+                }
             }
             PillButton(stringResource(if (name == null) R.string.keep_all_blocked else R.string.keep_blocked), button, onClick = onClose)
         }
